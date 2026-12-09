@@ -13,8 +13,8 @@
    —— 記錄做了什麼、為什麼、還剩什麼。開工前先讀此檔掌握現況。
 2. **資安提醒**：施作任何功能前，主動評估並向用戶說明潛在資安風險
    （API 額度濫用、密鑰管理、注入攻擊、個資保留等），再開始動工。
-3. **重要死線**：Render 免費 PostgreSQL 於 **2026-07-28 到期刪庫**，
-   須在此之前完成 Supabase 遷移。
+3. **免費服務注意**：DB 在 Supabase 免費方案（2026-07-14 遷移完成），
+   7 天無活動會暫停；排程在 GitHub Actions，60 天無 push 會被停用（已有 keepalive.yml 防呆）。
 
 ---
 
@@ -63,9 +63,12 @@ type: feat | fix | refactor | perf | test | docs | chore | ci
 
 ## 常用指令
 
-> 以下為範例，請依實際專案的 package manager / 框架調整：
+> 本專案為 Python + Flask，部署在 Render，排程用 GitHub Actions。
 ```bash
-npm run dev / build / test / lint / typecheck
+python main.py                          # 本地啟動 Flask
+python scripts/run_tasks.py crawl       # 手動跑爬蟲
+python scripts/run_tasks.py broadcast   # 手動推播
+pytest                                  # 跑測試
 git log --oneline -10
 git diff --staged
 ```
@@ -82,4 +85,4 @@ git diff --staged
   （若團隊要求「每次完成必須自動 commit」這種不可妥協的規則，建議用 git hook 或 CI 強制，而非僅寫在這份檔案中）
 
 ---
-*最後更新：2026-06-29*
+*最後更新：2026-12-10*
