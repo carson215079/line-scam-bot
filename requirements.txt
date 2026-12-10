@@ -6,3 +6,4 @@ beautifulsoup4==4.12.3
 apscheduler==3.10.4
 anthropic>=0.40.0
 python-dotenv==1.0.1
+gunicorn>=21.2.0

@@ -44,9 +44,9 @@ def remigrate():
     return jsonify({"status": "started"}), 200
 
 # --- 管理端點（需 Authorization: Bearer <ADMIN_KEY>）---
-# 主要排程由 GitHub Actions 負責（.github/workflows/daily.yml）。
+# 排程由 APScheduler 在 VM 上直接運行（scheduler/daily_job.py）。
 # 以下端點為手動觸發備用，呼叫方式：
-#   curl -H "Authorization: Bearer $ADMIN_KEY" https://.../tasks/broadcast
+#   curl -H "Authorization: Bearer $ADMIN_KEY" https://<domain>/tasks/broadcast
 
 @app.route("/tasks/crawl")
 def task_crawl():
