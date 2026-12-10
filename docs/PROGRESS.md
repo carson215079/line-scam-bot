@@ -1,0 +1,232 @@
+# 進度紀錄 — 防詐小幫手 LINE Bot
+
+> 附加式歷史日誌。每完成一項工作在最上方加一筆。
+> 現況與規則見根目錄 `CLAUDE.md`。
+
+---
+
+## 2026-12-10｜docs: CLAUDE.md 整理為骨架格式
+
+**做了什麼**：依全域規則重整專案文件結構。
+**為什麼**：CLAUDE.md 混合範本與現況、進度紀錄.md 過長且與 CLAUDE.md/README 多處重複。
+**結果**：
+- CLAUDE.md 改為骨架格式（只放現況，≤100 行）
+- 進度紀錄.md 內容全部搬進 `docs/PROGRESS.md`，原檔刪除
+- 整體架構.txt 刪除（與 README 重複且過時）
+- README.md 更新過時資訊（排程/保活/專案結構/管理端點）
+- memory 檔改為指向 CLAUDE.md
+
+---
+
+## 2026-11-23｜fix(security): SQL 參數化、ADMIN_KEY 改 header、清理死程式碼
+
+**做了什麼**：
+1. `database.py` 的 `make_interval` 從字串拼接改為參數化查詢
+2. 外部觸發端點 ADMIN_KEY 從 URL query 移到 Authorization header
+3. 移除 `crawler/base.py` 未使用的 `EXCLUDE_KEYWORDS`，簡化 `is_scam_article()`
+4. `main.py` 更新過時的 cron-job.org 註解為 GitHub Actions
+5. 刪除 `scripts/migrate_to_supabase.py`（一次性遷移腳本，DB 已穩定運行 4 個月）
+6. pytest/pytest-mock 移至 `requirements-dev.txt`
+
+**為什麼**：消除 SQL injection 風險、避免密鑰洩漏至 access log、減少死程式碼。
+**結果**：6 檔 +13/-134 行。需同步更新 GitHub Actions workflow 的 ADMIN_KEY 傳送方式。
+
+---
+
+## 2026-11-22｜fix(ci): 系統停擺修復 + 防呆強化（階段十一）
+
+**做了什麼**：
+1. 新增 `.github/workflows/keepalive.yml`：每兩個月自動 push 空 commit
+2. 修改 `daily.yml` 加註解觸發 GitHub 重新讀取並啟用 workflow
+3. 用戶在 Supabase Dashboard 手動 Resume project
+4. 本地執行推播成功驗證
+
+**為什麼**：機器人完全停止運作。診斷出兩層連鎖故障：
+- GitHub Actions 60 天無 repo 活動 → 自動停用 Daily Tasks workflow → 爬蟲/推播/清理全停
+- 爬蟲停了 → DB 無活動 → Supabase 7 天閒置暫停
+
+**結果**：系統恢復正常。防呆機制：keepalive.yml 防 GH Actions 停用 + 3hr 爬蟲防 Supabase 暫停。
+
+---
+
+## 2026-09-05｜fix(broadcast): 推播去重窗口拓寬 + 自動循環
+
+**做了什麼**：推播去重窗口從 7 天拓寬到 14 天，候選池從 30 擴到 50。新增自動循環：全部文章都推過時，先清 14 天前的標記；仍不夠則全部重設。
+**為什麼**：長期運行後所有文章都會被標記為已推播，導致無文章可推。
+**結果**：推播不再因候選池耗盡而停擺。
+
+---
+
+## 2026-08-27｜fix(ci): 推播改多時段
+
+**做了什麼**：推播改多時段（08:00/08:30/09:00 台灣時間）。
+**為什麼**：GitHub Actions cron 延遲導致推播到下午 6 點才發出。
+**結果**：多時段容忍延遲，確保早上收到推播。
+
+---
+
+## 2026-08-26｜feat(ci): GitHub Actions 排程 — 方案A（階段十）
+
+**做了什麼**：
+- `.github/workflows/daily.yml`：三個 cron 排程（爬蟲 3hr / 推播 09:00 / 清理 04:00）
+- `scripts/run_tasks.py`：獨立任務腳本，直連 Supabase + LINE API
+
+**為什麼**：08/18 之後連續 8 天沒有推播。cron-job.org 再次失效，Render 休眠 → APScheduler 停擺。同一問題已發生 4-5 次。
+**結果**：排程從 Render 搬到 GitHub Actions（不會休眠、免費）。與 Render 端 APScheduler 並存不衝突。
+
+---
+
+## 2026-07-26｜feat(broadcast): 推播新聞去重（階段八）
+
+**做了什麼**：
+- `title_similarity()`：字元 bigram Jaccard 相似度
+- `get_articles_for_broadcast()`：過濾相似度 ≥0.45 的重複新聞
+- 爬蟲存入前加 `title_exists()` 擋同標題重複
+- 清理 1 組同標題重複 + 61 篇殘留 Google 舊連結
+
+**為什麼**：推播出現內容雷同的新聞（同事件不同報導），`broadcasted_at` 只防同一篇推兩次。
+**結果**：跨天＋同批都不重複。31 測試通過。能力範圍：標題用詞差異大的同事件仍可能都被選中。
+
+---
+
+## 2026-07-26｜refactor: 專案體檢與清理（階段九）
+
+**做了什麼**：
+1. 修雙重推播 race condition：加 `has_broadcast_within(12h)` 守衛
+2. 修對話歷史可能以 assistant 開頭（Anthropic API 要求首則為 user）
+3. 修 system prompt 矛盾：圖片分析改用中性 `IMAGE_SYSTEM_PROMPT`
+4. 清掉 `resolve_url`（50 行）、`get_latest_articles`、Google News 死分支、過時腳本
+
+**為什麼**：APScheduler 與 cron-job 都在 9:00 觸發 → 用戶一早收到 10 篇；system prompt 指令打架。
+**結果**：減少 143 行、新增 47 行，31 測試全過。
+
+---
+
+## 2026-07-22｜fix(crawler): 修正非詐騙新聞誤收 + 排程改外部觸發（階段七）
+
+**做了什麼**：
+- 新增外部觸發端點 `/tasks/crawl`、`/tasks/broadcast`、`/tasks/cleanup`（需 ADMIN_KEY）
+- 關鍵字比對改為僅比對標題，改用完整詞彙，新增排除詞
+- 抽出 `is_scam_article()` 並加 9 個測試
+
+**為什麼**：
+- 早上 9 點沒推播：Render 休眠 → APScheduler 停擺
+- 推播出現非詐騙新聞：description 含 HTML 圖檔名 `c8838165.jpg` 被「165」誤判；「詐」單字誤中「詐領」
+
+**結果**：由 cron-job.org 定時呼叫外部端點，同時喚醒服務並執行任務。過濾修正後待推播佇列 9 篇全為真詐騙案。
+
+**事故**：用未驗證的 `is_scam_article()` 直接 DELETE 全庫，誤刪約 10 篇「防詐宣導」類合格新聞，永久損失。
+
+---
+
+## 2026-07-19｜feat(crawler): 改用台灣媒體 RSS + 推播去重（階段六）
+
+**做了什麼**：
+1. 爬蟲改用台灣媒體 RSS（中央社/自由/ETtoday），用關鍵字過濾
+2. 推播去重：articles 新增 `broadcasted_at` 欄位
+3. 舊文標記為已推播，本機跑一次爬蟲種入 9 篇新鮮文章
+4. 修正過時測試
+
+**為什麼**：每日推播內容一直重複。根因：「推播只挑已解碼文章」+ Render 無法解碼 Google 連結 → 推播永遠卡舊文。
+**結果**：徹底擺脫 Google 解碼依賴。來源直接提供真實網址。
+
+---
+
+## 2026-07-14｜feat(db): Supabase 遷移（階段五）
+
+**做了什麼**：
+- 選 Supabase（免費無期限），區域 Northeast Asia (Tokyo)
+- 安全設定：關閉 Data API + 自動暴露新 table
+- 連線用 Session pooler（IPv4，Render 相容）
+- 遷移腳本搬完自動筆數核對（articles 267 / users 2 / conversations 40 一致）
+
+**為什麼**：Render 免費 PostgreSQL 2026-07-28 到期刪庫。
+**結果**：切換完成，機器人讀寫正常。
+
+---
+
+## 2026-07-14｜fix(crawler): Google News 連結解碼修復（階段四）
+
+**做了什麼**：`resolve_url` 改用 Google 內部 batchexecute API 解碼。
+**為什麼**：推播連結持續損壞。Google News 回 200 JS 頁，舊 `requests.get(allow_redirects=True)` 從未真正解出網址。
+**結果**：實測 3/3 成功。同批加 `fetch_article_text` stream 讀取上限 2MB 防巨型回應。
+
+> ⚠️ 此功能已於階段六（改用台灣媒體 RSS）後不再需要，相關程式碼已於階段九清除。
+
+---
+
+## 2026-07-13｜refactor: 全面檢視修正（階段三，Fable 5 檢視）
+
+**做了什麼**：
+- 六項修正：爬蟲對重複文章白呼叫 AI、群組 user_id=None crash、單一事件失敗拖垮整批、ADMIN_KEY 空字串通過、統計時間 UTC、群組 @TAG 誤判
+- 四項改善：關鍵字萃取搜尋、對話 30 天清理、safe_reply、移除未用套件
+- 三項架構升級：防濫用限額(30/24hr)、推播每篇一則訊息、爬蟲抓內文全文寫摘要
+- 容量保護：DB ≥400MB 自動刪最舊 20%
+- 資安檢視：.env 未進版控、SQL 參數化、webhook 簽章驗證、ADMIN_KEY 改 hmac.compare_digest
+
+**為什麼**：首次全面體檢，修正功能缺陷與安全問題。
+**結果**：省 ~150 次/日 AI API 呼叫、防止多種 crash。
+
+---
+
+## 2026-06 底 ~ 07 初｜建置與部署 + 體驗優化（階段一、二）
+
+**做了什麼**：
+- 完成八大模組開發、部署 Render、串接 LINE + Anthropic API
+- 排錯：requests 版本衝突、proxies 錯誤、psycopg2 改 psycopg3
+- SQLite → PostgreSQL、Google News RSS
+- 體驗優化：AI 回覆截斷修正、訊息拆分、對話歷史、AI 生成標題、群組支援、統計指令
+
+**結果**：基礎功能完成上線。
+
+---
+
+## 經驗教訓（完整版）
+
+1. **DELETE 前必須人工驗證**：用未驗證過濾條件直接 DELETE 全庫，永久誤刪約 10 篇合格文章。
+2. **免費服務連鎖故障**：GitHub Actions 停用 → 爬蟲停 → Supabase 暫停 → 全掛。
+3. **改連結格式前先實測**：fallback 把 Google 連結轉成必 400 的死連結。
+4. **安全網修法先想「條件長期不成立會怎樣」**：推播過濾卡舊文。
+5. **中文關鍵字用完整詞彙**：「詐」單字誤中「詐領」。排除詞不可無條件套用。
+6. **不碰含 HTML 欄位比對**：RSS description 圖檔名 `c8838165.jpg` 讓「165」誤命中。
+7. **本機正常 ≠ 線上正常**：resolve_url 本機成功但 Render 失敗（IP 被擋）。
+8. **已送出的 LINE 訊息無法追改**：推播類功能，資料要在發送前就正確。
+9. **驗證要看真實產出**：多次「以為修好」其實沒生效。交付前查實際 DB 與連結。
+
+---
+
+## 重要決策紀錄
+
+| 決策 | 原因 |
+|---|---|
+| Python + Render（非 GAS）| 功能複雜度（AI/圖片/PostgreSQL）超出 GAS 能力 |
+| PostgreSQL（非 Notion）| API 速率限制與查詢能力 |
+| 台灣媒體 RSS（非 Google News）| Google 解碼不穩定，台灣 RSS 直接提供真實網址 |
+| Claude Haiku | 成本低、速度快（webhook 1 分鐘 reply token 限制）|
+| GitHub Actions 排程（非 cron-job/APScheduler）| Render 休眠導致排程停擺，已發生 4-5 次 |
+| 群組圖片不處理 | 圖片無法 @TAG，避免干擾群組聊天 |
+| 費用結構 | 預付制無自動扣款；估 5 人使用約 NT$82/月 |
+| 否決方案 B（Render 付費 $7/月）| 用戶要免費 |
+| 否決方案 C（繼續修 cron-job）| 治標不治本，同問題已發生 4-5 次 |
+| 暫緩方案 D（Oracle Cloud VM）| 用戶認同但說「下次再做」（2026-07-25）|
+
+---
+
+## 待決策備忘（歷史參考）
+
+**Oracle Cloud Always Free VM（方案 D）**：唯一同時滿足免費＋永不休眠＋互動秒回。
+實作要點：ARM/AMD VM → Python → Flask + systemd → APScheduler 直接可靠運作 →
+LINE Webhook 指向公開 IP（Caddy/nginx + Let's Encrypt）→ DB 維持 Supabase。
+代價：要自管伺服器（更新/安全/SSH）。
+
+---
+
+## 已知風險
+
+### RSS 來源風險
+若某媒體改版或 RSS 失效，爬蟲印出「[來源名] 爬取失敗」並跳過，其他來源照常。
+應對：在 `crawler/base.py` 的 `TAIWAN_FEEDS` 增減來源。
+已知不可用：中時、三立、公視(SSL)、NOWnews、鏡週刊。
+
+### Google News 解碼（已解除）
+改用台灣媒體 RSS 後不再依賴 Google News。相關程式碼已於階段九清除。

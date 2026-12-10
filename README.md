@@ -30,9 +30,9 @@
 | LINE SDK | line-bot-sdk v3 |
 | AI 模型 | Claude Haiku (`claude-haiku-4-5-20251001`) |
 | 資料庫 | PostgreSQL (psycopg3) — 部署於 Supabase |
-| 排程 | APScheduler |
-| 部署 | Render |
-| 保活 | cron-job.org（每 10 分鐘 ping）|
+| 排程 | GitHub Actions（主力）+ APScheduler（Render 備援）|
+| 部署 | Render（webhook）+ GitHub Actions（排程任務）|
+| 防呆 | keepalive.yml（防 GH Actions 60 天停用）|
 
 ---
 
@@ -60,9 +60,8 @@ Linebot/
 │   └── daily_job.py             # 定時爬蟲 + 每日推播（去重）+ 每日清理（對話/容量）
 │
 └── scripts/
-    ├── remigrate_articles.py    # 舊文章重整（抓內文 + 重寫摘要）
-    ├── fix_urls.py              # 批次解碼 Google 連結（歷史遺留資料用）
-    └── migrate_to_supabase.py   # 資料庫遷移腳本（一次性）
+    ├── run_tasks.py             # GitHub Actions 獨立任務腳本（爬蟲/推播/清理）
+    └── remigrate_articles.py    # 舊文章重整（抓內文 + 重寫摘要）
 ```
 
 ---
@@ -98,9 +97,10 @@ LINE Webhook → 檢查每日限額 → 下載圖片 → Claude Vision 分析
 → 判斷是否詐騙 + 萃取關鍵字 → 搜尋 DB → 回覆
 ```
 
-### 每日排程
+### 每日排程（GitHub Actions）
 ```
-09:00  推播最新 5 篇「未推播過」文章（每篇一則訊息，不重複）
+每 3 小時  爬取台灣媒體 RSS
+08:00-09:00  推播最新 5 篇「未推播過」文章（每篇一則訊息，不重複）
 04:00  清理 30 天前舊對話 + 容量超標時刪最舊文章
 ```
 
@@ -141,7 +141,7 @@ python main.py
 | 指令 | 說明 |
 |---|---|
 | `統計` | 查詢資料庫文章數、用戶數、最新入庫時間、DB 容量 |
-| `GET /admin/remigrate?key=ADMIN_KEY` | 觸發舊資料重新整理（修連結 + 抓內文 + 重寫摘要）|
+| `GET /admin/remigrate`（需 Authorization header）| 觸發舊資料重新整理（抓內文 + 重寫摘要）|
 
 ---
 
