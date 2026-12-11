@@ -1,7 +1,7 @@
 from apscheduler.schedulers.background import BackgroundScheduler
 from linebot.v3.messaging import TextMessage, BroadcastRequest
 from crawler.base import run_all_crawlers, fetch_article_text
-from ai.summarizer import summarize_article
+from ai.summarizer import summarize_article, select_diverse_articles
 from db.database import (
     save_article, article_exists, title_exists, get_all_user_ids,
     get_articles_for_broadcast, mark_articles_broadcasted, has_broadcast_within,
@@ -50,8 +50,9 @@ def run_broadcast_job(line_bot_api):
         print("[broadcast] 無用戶，跳過推播")
         return
 
-    # 只取「尚未推播過」的最新文章，避免每天重複推同幾篇
-    latest = get_articles_for_broadcast(limit=5)
+    # 多撈候選文章，用 AI 挑出主題最不重複的 5 篇
+    candidates = get_articles_for_broadcast(limit=15)
+    latest = select_diverse_articles(candidates, limit=5)
     if not latest:
         print("[broadcast] 無新文章可推播（今日略過）")
         return

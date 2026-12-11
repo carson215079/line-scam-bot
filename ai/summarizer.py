@@ -68,6 +68,42 @@ def summarize_article(title: str, content: str) -> dict:
     except Exception:
         return {"title": title, "summary": content[:150] + "..." if len(content) > 150 else content}
 
+def select_diverse_articles(articles: list, limit: int = 5) -> list:
+    """從候選文章中用 AI 挑出主題不重複的文章。"""
+    if len(articles) <= limit:
+        return articles
+
+    numbered = "\n".join(
+        f"{i+1}. {a['title']}" for i, a in enumerate(articles)
+    )
+    try:
+        message = client.messages.create(
+            model=MODEL,
+            max_tokens=100,
+            system="你是新聞編輯，負責挑選主題不重複的新聞。只輸出數字編號，不要其他文字。",
+            messages=[{
+                "role": "user",
+                "content": (
+                    f"以下有 {len(articles)} 則新聞標題，請挑出 {limit} 則主題最不同的，"
+                    f"避免選到講同一件事的新聞。只輸出你選的編號，用逗號分隔：\n\n{numbered}"
+                )
+            }]
+        )
+        text = message.content[0].text.strip()
+        indices = []
+        for part in text.replace("、", ",").replace(" ", ",").split(","):
+            part = part.strip().rstrip(".").rstrip("。")
+            if part.isdigit():
+                idx = int(part) - 1
+                if 0 <= idx < len(articles):
+                    indices.append(idx)
+        if indices:
+            return [articles[i] for i in indices[:limit]]
+    except Exception:
+        pass
+    return articles[:limit]
+
+
 def extract_scam_keyword(text: str) -> str:
     """從整句話萃取適合搜尋的詐騙關鍵詞（例：「請問什麼是投資詐騙」→「投資詐騙」）"""
     try:
