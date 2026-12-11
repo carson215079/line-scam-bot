@@ -13,7 +13,7 @@
 | 📰 **每日推播** | 每天早上 9:00 自動推播最新詐騙資訊，每篇一則訊息 |
 | 🕷️ **自動爬蟲** | 每 3 小時從台灣媒體 RSS（中央社/自由/ETtoday）抓取，關鍵字過濾詐騙新聞 |
 | 🤖 **AI 摘要** | 抓取文章內文，AI 讀全文生成易懂的標題與摘要 |
-| 🔁 **推播去重** | 每篇文章只推播一次，不重複推送已發過的新聞 |
+| 🔁 **推播去重** | 標題相似度 + AI 語意去重，不同來源報同一件事也只推一則 |
 | 💬 **多輪對話** | 儲存對話歷史，支援上下文延續；30 天自動清理 |
 | 👥 **群組支援** | 加入群組後，@TAG 機器人即可查詢 |
 | 🛡️ **防濫用限額** | 每人每 24 小時 30 則上限，超額不呼叫 AI |
@@ -25,14 +25,14 @@
 
 | 項目 | 技術 |
 |---|---|
-| 語言 | Python 3.14 |
-| Web Framework | Flask |
+| 語言 | Python 3.12 |
+| Web Framework | Flask + gunicorn |
 | LINE SDK | line-bot-sdk v3 |
 | AI 模型 | Claude Haiku (`claude-haiku-4-5-20251001`) |
-| 資料庫 | PostgreSQL (psycopg3) — 部署於 Supabase |
-| 排程 | GitHub Actions（主力）+ APScheduler（Render 備援）|
-| 部署 | Render（webhook）+ GitHub Actions（排程任務）|
-| 防呆 | keepalive.yml（防 GH Actions 60 天停用）|
+| 資料庫 | PostgreSQL (psycopg3) — Supabase |
+| 排程 | APScheduler（VM 常駐） |
+| 部署 | Oracle Cloud Always Free VM（Ubuntu 24.04） |
+| HTTPS | Caddy + Let's Encrypt + DuckDNS |
 
 ---
 
@@ -48,7 +48,7 @@ Linebot/
 │   └── handler.py               # LINE Webhook 處理
 │
 ├── ai/
-│   └── summarizer.py            # AI 功能（摘要 / 問答 / 圖片分析）
+│   └── summarizer.py            # AI 功能（摘要 / 問答 / 圖片分析 / 語意去重）
 │
 ├── db/
 │   └── database.py              # 資料庫操作
@@ -59,8 +59,13 @@ Linebot/
 ├── scheduler/
 │   └── daily_job.py             # 定時爬蟲 + 每日推播（去重）+ 每日清理（對話/容量）
 │
+├── deploy/
+│   ├── scam-bot.service         # systemd 服務設定
+│   ├── Caddyfile                # Caddy 反向代理範本
+│   └── setup.sh                 # VM 一鍵部署腳本
+│
 └── scripts/
-    ├── run_tasks.py             # GitHub Actions 獨立任務腳本（爬蟲/推播/清理）
+    ├── run_tasks.py             # 手動任務腳本（爬蟲/推播/清理）
     └── remigrate_articles.py    # 舊文章重整（抓內文 + 重寫摘要）
 ```
 
@@ -97,11 +102,11 @@ LINE Webhook → 檢查每日限額 → 下載圖片 → Claude Vision 分析
 → 判斷是否詐騙 + 萃取關鍵字 → 搜尋 DB → 回覆
 ```
 
-### 每日排程（GitHub Actions）
+### 每日排程（APScheduler on VM）
 ```
-每 3 小時  爬取台灣媒體 RSS
-08:00-09:00  推播最新 5 篇「未推播過」文章（每篇一則訊息，不重複）
-04:00  清理 30 天前舊對話 + 容量超標時刪最舊文章
+每 3 小時     爬取台灣媒體 RSS
+09:00        推播最新 5 篇文章（標題相似度 + AI 語意去重，不重複）
+04:00        清理 30 天前舊對話 + 容量超標時刪最舊文章
 ```
 
 > 回覆一律優先用 reply（免費）；若 reply token 逾時失效，自動改用 push 補送。
@@ -110,7 +115,7 @@ LINE Webhook → 檢查每日限額 → 下載圖片 → Claude Vision 分析
 
 ## 環境變數
 
-於 Render Dashboard → Environment 設定：
+於 VM 的 `/home/ubuntu/line-scam-bot/.env` 設定：
 
 ```
 LINE_CHANNEL_ACCESS_TOKEN    # LINE Messaging API Token
@@ -136,6 +141,16 @@ python main.py
 
 ---
 
+## 部署
+
+部署於 Oracle Cloud Always Free VM，透過 git pull 更新：
+
+```
+本機修改 → git push → SSH 進 VM → git pull → sudo systemctl restart scam-bot
+```
+
+---
+
 ## 特殊指令
 
 | 指令 | 說明 |
@@ -145,19 +160,9 @@ python main.py
 
 ---
 
-## 部署
-
-專案透過 GitHub 連接 Render，`git push` 後 Render 自動重新部署。
-
-```
-本機修改 → git push → GitHub → Render 自動部署 → 上線
-```
-
----
-
 ## 專案花費
 
-除 Anthropic API 外，所有服務（Render / Supabase / cron-job.org / LINE / GitHub）皆為免費方案。
+除 Anthropic API 外，所有服務（Oracle Cloud / Supabase / DuckDNS / LINE / GitHub）皆為免費方案。
 
 | 階段 | 費用 |
 |---|---|
