@@ -5,6 +5,34 @@
 
 ---
 
+## 2026-12-12｜feat: Oracle Cloud VM 遷移完成
+
+**做了什麼**：將整個服務從 Render + GitHub Actions 遷移到 Oracle Cloud Always Free VM。
+**為什麼**：免費服務連鎖故障（GH Actions 60天停用→爬蟲停→Supabase 暫停→全掛），每兩個月要手動修一次。
+**結果**：
+- Oracle Cloud VM（VM.Standard.E2.1.Micro, Ubuntu 24.04, Tokyo）永久免費、永不休眠
+- gunicorn + Flask + APScheduler 常駐，排程在 VM 上直接跑
+- Caddy + DuckDNS（scam-bot-tw.duckdns.org）自動 HTTPS
+- systemd 管理服務（crash 自動重啟、開機自動啟動）
+- SSH 金鑰登入、密碼登入關閉、iptables 防火牆
+- DuckDNS 每 5 分鐘 cron 自動更新 IP
+- 刪除 GitHub Actions workflows（daily.yml、keepalive.yml）
+- LINE webhook 已切到 https://scam-bot-tw.duckdns.org/callback
+
+---
+
+## 2026-12-10｜feat: Oracle Cloud VM 部署設定（程式碼準備）
+
+**做了什麼**：新增 gunicorn 依賴與 deploy/ 部署設定檔。
+**為什麼**：為 Oracle Cloud VM 遷移準備程式碼層面的變更。
+**結果**：
+- requirements.txt 加 gunicorn>=21.2.0
+- deploy/scam-bot.service（systemd）、deploy/Caddyfile、deploy/setup.sh
+- main.py 註解更新（GitHub Actions → APScheduler on VM）
+- commit: 834609c
+
+---
+
 ## 2026-12-10｜docs: CLAUDE.md 整理為骨架格式
 
 **做了什麼**：依全域規則重整專案文件結構。

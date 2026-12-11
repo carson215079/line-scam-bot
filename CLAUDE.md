@@ -5,23 +5,24 @@
 ## 專案概要
 
 LINE 防詐騙機器人：每日推播台灣詐騙新聞、AI 問答、圖片詐騙判斷。
-Python 3.14 + Flask + Claude Haiku + PostgreSQL (Supabase)，部署 Render。
+Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supabase)。
+部署 Oracle Cloud Always Free VM（Ubuntu 24.04），Caddy 自動 HTTPS。
 主要模組：`main.py`（入口）/ `bot/handler.py`（webhook）/ `ai/summarizer.py`（AI）/
-`db/database.py`（DB）/ `crawler/base.py`（爬蟲）/ `scheduler/daily_job.py`（排程）/
-`scripts/run_tasks.py`（GitHub Actions 任務腳本）
+`db/database.py`（DB）/ `crawler/base.py`（爬蟲）/ `scheduler/daily_job.py`（排程）
 
-## 目前狀態（2026-12-10）
+## 目前狀態（2026-12-12）
 
-- **已上線穩定運行**，最新 commit：`efdc5cd`
-- 最後功能改動：2026-11-23（SQL 參數化、ADMIN_KEY 改 header、清理死程式碼）
-- 服務：https://line-scam-bot-bwi2.onrender.com（Render 免費，會休眠）
+- **已上線穩定運行**，部署於 Oracle Cloud VM
+- Webhook：https://scam-bot-tw.duckdns.org/callback
+- VM：140.238.62.14（VM.Standard.E2.1.Micro, Always Free）
 - DB：Supabase Tokyo，Session pooler，免費 500MB
-- 排程：GitHub Actions — 爬蟲 3hr / 推播 08:00-09:00 / 清理 04:00
+- 排程：APScheduler 在 VM 上直接運行（爬蟲 3hr / 推播 08:00-09:00 / 清理 04:00）
+- HTTPS：Caddy + Let's Encrypt 自動憑證
 - GitHub：https://github.com/carson215079/line-scam-bot（公開，master）
 
 ## 待辦／未修
 
-1. **Oracle Cloud VM（方案 D）**：免費+永不休眠+秒回，徹底解決免費方案限制——用戶暫緩（2026-07-25）
+（無）
 
 ## 規則（使用者明確要求，不可改）
 
@@ -37,13 +38,15 @@ Python 3.14 + Flask + Claude Haiku + PostgreSQL (Supabase)，部署 Render。
 
 1. 改程式碼（命名：變數 `camelCase` / 類別 `PascalCase` / 常數 `UPPER_SNAKE_CASE` / 檔案 `kebab-case`）
 2. `pytest` 跑測試
-3. `python main.py` 本地驗證（或 `python scripts/run_tasks.py crawl|broadcast`）
+3. `python main.py` 本地驗證
 4. 完成後更新 `CLAUDE.md`（覆蓋）與 `docs/PROGRESS.md`（附加一筆），再 commit
+5. 部署：`ssh ubuntu@140.238.62.14` → `cd line-scam-bot && git pull && sudo systemctl restart scam-bot`
 
 ## 注意事項
 
-- **免費服務連鎖故障**：GH Actions 60天停用→爬蟲停→Supabase 7天暫停→全掛。已有 keepalive.yml + 3hr 爬蟲雙重防呆
-- **Render 會休眠**：webhook 首次請求需冷啟動；排程已在 GitHub Actions 不受影響
+- **VM SSH**：`ssh -i <key> ubuntu@140.238.62.14`，金鑰在本機 Downloads
+- **systemd 服務**：`scam-bot.service`（gunicorn）、`caddy.service`（HTTPS）
+- **DuckDNS**：每 5 分鐘 cron 自動更新 IP，子網域 `scam-bot-tw`
 - **ADMIN_KEY 在 Authorization header**（非 URL query），SQL 全參數化
 - **關鍵字比對只碰標題**，不碰含 HTML 的 description（圖檔名曾誤觸「165」）
 - **改連結格式前必須實測能開啟**——早期 fallback 產出必 400 的死連結
