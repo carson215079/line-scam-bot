@@ -5,6 +5,18 @@
 
 ---
 
+## 2026-12-12｜feat: 推播 AI 語意去重
+
+**做了什麼**：推播選文時加入 AI 語意去重，避免推送講同一件事的不同新聞。
+**為什麼**：既有 bigram 相似度（0.45 門檻）只比對標題字面，不同來源報同一案件（標題寫法不同）仍會重複推播。
+**結果**：
+- `ai/summarizer.py` 新增 `select_diverse_articles()`，用 Claude Haiku 從候選文章挑出主題最不同的 5 篇
+- `scheduler/daily_job.py` 候選池從 5 篇擴大到 15 篇，AI 篩選後再推播
+- 每天多一次 Haiku API 呼叫，成本可忽略
+- commit: 28efaa7
+
+---
+
 ## 2026-12-12｜feat: Oracle Cloud VM 遷移完成
 
 **做了什麼**：將整個服務從 Render + GitHub Actions 遷移到 Oracle Cloud Always Free VM。
