@@ -7,7 +7,8 @@ load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 def _get_conn():
-    return psycopg.connect(DATABASE_URL)
+    # 連不上時 10 秒就放棄，避免卡住 webhook 執行緒
+    return psycopg.connect(DATABASE_URL, connect_timeout=10)
 
 def init_db():
     with _get_conn() as conn:
@@ -40,6 +41,8 @@ def init_db():
         """)
         # 推播去重欄位：記錄文章是否已被每日推播過（NULL=未推播）
         conn.execute("ALTER TABLE articles ADD COLUMN IF NOT EXISTS broadcasted_at TIMESTAMP")
+        # 對話所在的群組 / 聊天室 ID（NULL=私訊），用來隔開私訊與群組的對話歷史
+        conn.execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS chat_id TEXT")
         conn.commit()
 
 def article_exists(url) -> bool:
@@ -212,11 +215,12 @@ def get_db_stats() -> dict:
         "db_size_mb": get_db_size_mb()
     }
 
-def save_message(line_user_id, role, content):
+def save_message(line_user_id, role, content, chat_id=None):
+    """chat_id：群組 / 聊天室 ID，私訊為 None"""
     with _get_conn() as conn:
         conn.execute(
-            "INSERT INTO conversations (line_user_id, role, content) VALUES (%s, %s, %s)",
-            (line_user_id, role, content)
+            "INSERT INTO conversations (line_user_id, role, content, chat_id) VALUES (%s, %s, %s, %s)",
+            (line_user_id, role, content, chat_id)
         )
         conn.commit()
 
@@ -228,6 +232,16 @@ def count_recent_user_messages(line_user_id, hours: int = 24) -> int:
             "WHERE line_user_id = %s AND role = 'user' "
             "AND created_at >= NOW() - make_interval(hours => %s)",
             (line_user_id, hours)
+        ).fetchone()
+    return row[0]
+
+def count_recent_total_messages(hours: int = 24) -> int:
+    """計算所有用戶在最近 N 小時內的訊息總數（全體總量上限用）"""
+    with _get_conn() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM conversations "
+            "WHERE role = 'user' AND created_at >= NOW() - make_interval(hours => %s)",
+            (hours,)
         ).fetchone()
     return row[0]
 
@@ -265,13 +279,16 @@ def cleanup_old_conversations(days: int = 30) -> int:
         conn.commit()
     return deleted
 
-def get_conversation_history(line_user_id, limit=6):
-    """取得最近 N 則對話（時間正序）。Anthropic API 要求首則為 user，
+def get_conversation_history(line_user_id, limit=6, chat_id=None):
+    """取得同一個聊天場景（私訊或某群組）的最近 N 則對話（時間正序）。
+    私訊與群組分開，避免私訊內容出現在群組回覆中。Anthropic API 要求首則為 user，
     故去掉開頭多餘的 assistant 訊息，避免 API 報錯。"""
     with _get_conn() as conn:
         rows = conn.execute(
-            "SELECT role, content FROM conversations WHERE line_user_id = %s ORDER BY created_at DESC LIMIT %s",
-            (line_user_id, limit)
+            "SELECT role, content FROM conversations "
+            "WHERE line_user_id = %s AND chat_id IS NOT DISTINCT FROM %s "
+            "ORDER BY created_at DESC LIMIT %s",
+            (line_user_id, chat_id, limit)
         ).fetchall()
     # 反轉成時間正序
     history = [{"role": row[0], "content": row[1]} for row in reversed(rows)]

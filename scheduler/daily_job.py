@@ -1,3 +1,7 @@
+import os
+import threading
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from apscheduler.schedulers.background import BackgroundScheduler
 from linebot.v3.messaging import TextMessage, BroadcastRequest
 from crawler.base import run_all_crawlers, fetch_article_text
@@ -10,6 +14,27 @@ from db.database import (
 
 # 免費方案容量 500 MB，達 80%（400 MB）時自動刪最舊的 20% 文章
 DB_SIZE_LIMIT_MB = 400
+
+TIMEZONE = ZoneInfo("Asia/Taipei")
+BROADCAST_HOUR = 9
+# 09:00 剛好在重啟時，中午前重啟完成就補推；太晚則不打擾用戶，等隔天
+BROADCAST_CATCHUP_UNTIL_HOUR = 12
+# APScheduler 預設只容忍遲到 1 秒，超過就整個跳過；放寬到 1 小時
+MISFIRE_GRACE_SECONDS = 3600
+
+# 確保「檢查是否推過 → 推播 → 標記」不會同時跑兩份而重複發送
+_broadcast_lock = threading.Lock()
+
+def is_scheduler_enabled(run_directly: bool) -> bool:
+    """
+    是否啟動自動排程。gunicorn（正式環境）預設啟動；
+    直接執行 python main.py（本機）預設不啟動，避免對真實用戶推播。
+    可用環境變數 ENABLE_SCHEDULER=true/false 強制指定。
+    """
+    setting = os.getenv("ENABLE_SCHEDULER", "").strip().lower()
+    if setting:
+        return setting == "true"
+    return not run_directly
 
 def run_crawl_job():
     """每 3 小時執行一次，爬取新文章存入資料庫。"""
@@ -37,9 +62,13 @@ def run_crawl_job():
 
 def run_broadcast_job(line_bot_api):
     """每天早上 9:00 執行，推播今日詐騙摘要給所有用戶。"""
+    with _broadcast_lock:
+        _broadcast(line_bot_api)
+
+def _broadcast(line_bot_api):
     print("[broadcast] 開始每日推播...")
 
-    # 防重複推播：APScheduler 與 cron-job 可能都在 9:00 觸發，
+    # 防重複推播：每日排程、重啟補推、手動端點都可能觸發，
     # 若 12 小時內已推播過就跳過，確保一天只推一次
     if has_broadcast_within(hours=12):
         print("[broadcast] 12 小時內已推播，跳過")
@@ -96,8 +125,12 @@ def run_cleanup_job():
     except Exception as e:
         print(f"[cleanup] 容量檢查失敗: {e}")
 
-def get_scheduler(line_bot_api):
-    scheduler = BackgroundScheduler(timezone="Asia/Taipei")
+def get_scheduler(line_bot_api, now: datetime = None):
+    now = now or datetime.now(TIMEZONE)
+    scheduler = BackgroundScheduler(
+        timezone=TIMEZONE,
+        job_defaults={"misfire_grace_time": MISFIRE_GRACE_SECONDS}
+    )
 
     # 每 3 小時爬取一次
     scheduler.add_job(
@@ -111,10 +144,20 @@ def get_scheduler(line_bot_api):
     scheduler.add_job(
         func=lambda: run_broadcast_job(line_bot_api),
         trigger="cron",
-        hour=9,
+        hour=BROADCAST_HOUR,
         minute=0,
         id="broadcast_job"
     )
+
+    # 重啟補推：排程只存在記憶體，09:00 當下若服務沒開就會漏掉。
+    # 已推過時 run_broadcast_job 會自行跳過；延後 2 分鐘讓啟動爬蟲先抓新文章
+    if BROADCAST_HOUR <= now.hour < BROADCAST_CATCHUP_UNTIL_HOUR:
+        scheduler.add_job(
+            func=lambda: run_broadcast_job(line_bot_api),
+            trigger="date",
+            run_date=now + timedelta(minutes=2),
+            id="broadcast_catchup"
+        )
 
     # 每天凌晨 4:00 清理舊對話
     scheduler.add_job(

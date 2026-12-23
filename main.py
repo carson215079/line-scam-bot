@@ -6,7 +6,10 @@ from linebot.v3.messaging import Configuration, ApiClient, MessagingApi
 
 from db.database import init_db
 from bot.handler import create_handler
-from scheduler.daily_job import get_scheduler, run_crawl_job, run_broadcast_job, run_cleanup_job
+from scheduler.daily_job import (
+    get_scheduler, is_scheduler_enabled,
+    run_crawl_job, run_broadcast_job, run_cleanup_job
+)
 
 load_dotenv()
 
@@ -72,12 +75,13 @@ def task_cleanup():
 handler_bp = create_handler(line_bot_api, parser, api_client)
 app.register_blueprint(handler_bp)
 
-scheduler = get_scheduler(line_bot_api)
-scheduler.start()
-
-# 啟動時立即執行一次爬蟲
-import threading
-threading.Thread(target=run_crawl_job, daemon=True).start()
+if is_scheduler_enabled(run_directly=__name__ == "__main__"):
+    scheduler = get_scheduler(line_bot_api)
+    scheduler.start()
+    # 啟動時立即執行一次爬蟲
+    _run_background(run_crawl_job)
+else:
+    print("[scheduler] 本機模式：不啟動自動爬蟲與推播（要啟動請設 ENABLE_SCHEDULER=true）")
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 5000))

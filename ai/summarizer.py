@@ -4,7 +4,15 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+# SDK 預設最長等 10 分鐘，AI 變慢時會佔滿 webhook 執行緒，故縮短逾時。
+# LINE reply token 約 1 分鐘失效：萃取(8×2) + 回答(20×2) = 最長約 56 秒
+AI_TIMEOUT_SECONDS = 20
+KEYWORD_TIMEOUT_SECONDS = 8
+client = Anthropic(
+    api_key=os.getenv("ANTHROPIC_API_KEY"),
+    timeout=AI_TIMEOUT_SECONDS,
+    max_retries=1,
+)
 MODEL = "claude-haiku-4-5-20251001"
 
 SYSTEM_PROMPT = """你是「防詐小幫手」，一個親切的詐騙防範助理。
@@ -110,6 +118,7 @@ def extract_scam_keyword(text: str) -> str:
         message = client.messages.create(
             model=MODEL,
             max_tokens=30,
+            timeout=KEYWORD_TIMEOUT_SECONDS,
             system="你是關鍵字萃取工具。從用戶的句子中萃取最核心的詐騙類型關鍵詞（2-6 個字），只輸出關鍵詞本身，不要標點、不要說明。",
             messages=[{"role": "user", "content": text}]
         )

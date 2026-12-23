@@ -45,3 +45,19 @@ def test_answer_keyword_query_no_results_uses_ai_knowledge(mocker):
     result = answer_keyword_query("外星人", [])
     assert isinstance(result, str)
     assert len(result) > 0
+
+def test_slow_ai_gives_up_before_line_reply_token_expires(monkeypatch):
+    """AI 卡住時要盡快放棄：萃取關鍵字＋回答的最長等待須在 60 秒內（LINE reply token 時效）"""
+    import httpx
+    import ai.summarizer as summarizer
+    waits = []
+
+    def hang(request):
+        waits.append(request.extensions["timeout"]["read"])
+        raise httpx.ReadTimeout("slow", request=request)
+
+    slow = summarizer.client.with_options(http_client=httpx.Client(transport=httpx.MockTransport(hang)))
+    monkeypatch.setattr(summarizer, "client", slow)
+    assert summarizer.extract_scam_keyword("請問什麼是投資詐騙") == ""
+    assert "165" in summarizer.answer_keyword_query("投資詐騙", [])
+    assert sum(waits) <= 60
