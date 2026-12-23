@@ -1,8 +1,9 @@
 """
-GitHub Actions 獨立任務腳本。
-不依賴 Flask / Render，直接連 Supabase + LINE API 執行排程任務。
+手動任務腳本。
+不經過 Flask，直接連 Supabase + LINE API 執行排程任務。
 用法：python scripts/run_tasks.py [crawl|broadcast|cleanup]
 """
+import logging
 import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -14,6 +15,7 @@ from db.database import init_db
 from scheduler.daily_job import run_crawl_job, run_broadcast_job, run_cleanup_job
 
 def main():
+    logging.basicConfig(level=logging.INFO)
     task = sys.argv[1] if len(sys.argv) > 1 else ""
     init_db()
 

@@ -19,17 +19,14 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 - 排程：APScheduler 在 VM 上直接運行（爬蟲 3hr / 推播 09:00，09-12 點間重啟會補推 / 清理 04:00）
 - HTTPS：Caddy + Let's Encrypt 自動憑證
 - 全專案檢視第一批修正（群組隱私、限額、AI 逾時、測試隔離、補推播）已於 2026-12-23 部署，LINE 私訊與群組實測正常
+- 第二批修正（資料刪除與隱私告知、連結 / 去重 / 重送錯誤、日誌、容量保護、斷線啟動、套件、Haiku 5.5）已寫好並通過全部測試，**尚未部署**
 - GitHub：https://github.com/carson215079/line-scam-bot（公開，master）
 
 ## 待辦／未修
 
-1. 隱私：封鎖機器人後未刪 user_id、無「刪除我的資料」指令、未告知訊息會送 Anthropic 並保存 30 天
-2. 功能錯誤：連結訊息超過 300 字被切斷；`title_exists` 比對到 AI 改寫後的標題而失效；AI 選文編號重複會推兩次；LINE 重送事件會重複回覆
-3. 容量保護：DELETE 後 `pg_database_size` 不一定變小，超標後可能每天再刪 20%
-4. LINE 免費額度：台灣免費方案每月 200 則、按人數計，約 7 位好友就超過（待至後台確認）
-5. 維運：AI 失敗無日誌、`print` 在 systemd 下延遲、DB 斷線時服務無法啟動、套件版本過舊未鎖定
-6. 模型 Haiku 4.5 已過官方保證期（2026-10-15）；換 Haiku 5.5 要連同思考模式與回應解析一起調整
-7. 改善：已匯款的緊急應對流程、圖片「否」加註警語、設定集中管理、請求大小上限、DB 強制 SSL、`setup.sh` 與實際 VM 不符、公開 repo 含 VM IP
+1. 部署第二批修正：VM 上除了 `git pull`，還要更新套件（見「修改流程」第 5 步），再於 LINE 實測
+2. LINE 免費額度：台灣免費方案每月 200 則、按人數計，約 7 位好友就超過（待使用者至後台確認）
+3. 改善：已匯款的緊急應對流程、圖片「否」加註警語、設定集中管理、請求大小上限、DB 強制 SSL、`setup.sh` 與實際 VM 不符、公開 repo 含 VM IP
 
 ## 規則（使用者明確要求，不可改）
 
@@ -48,7 +45,7 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 2. `pytest` 跑測試（不會連正式庫；資料庫測試需設 `TEST_DATABASE_URL`，可用 Docker 開臨時 `postgres:16`）
 3. `python main.py` 本地驗證（不啟動爬蟲與推播，但 `.env` 的資料庫仍是正式庫）
 4. 完成後更新 `CLAUDE.md`（覆蓋）與 `docs/PROGRESS.md`（附加一筆），再 commit
-5. 部署：`ssh scam-bot` → `cd line-scam-bot && git pull && sudo systemctl restart scam-bot`
+5. 部署：`ssh scam-bot` → `cd ~/line-scam-bot && git pull && venv/bin/pip install -U --upgrade-strategy eager -r requirements.txt && sudo systemctl restart scam-bot`
 
 ## 注意事項
 
@@ -57,6 +54,9 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 - **DuckDNS**：每 5 分鐘 cron 自動更新 IP，子網域 `scam-bot-tw`
 - **排程開關**：gunicorn 預設啟動、`python main.py` 預設不啟動；`ENABLE_SCHEDULER=true/false` 可強制指定
 - **限額**：每人 30 則、全體 300 則 / 24 小時（`bot/handler.py` 的 `DAILY_MESSAGE_LIMIT`、`GLOBAL_DAILY_LIMIT`）
+- **刪除用戶資料**（`delete_user_data`）會保留 24 小時去識別化次數，否則反覆刪除可繞過限額，不可省略
+- **AI 呼叫一律走 `ai/summarizer.py` 的 `_ask()`**；換模型或改提示詞後要用真實 API 實測（曾把用戶問句直接當問題回答，模擬測試抓不到）
+- **看日誌**：VM 上 `journalctl -u scam-bot -f`；程式用 `logging`，不用 `print`，且不可記錄用戶訊息內容
 - **ADMIN_KEY 在 Authorization header**（非 URL query），SQL 全參數化
 - **關鍵字比對只碰標題**，不碰含 HTML 的 description（圖檔名曾誤觸「165」）
 - **改連結格式前必須實測能開啟**——早期 fallback 產出必 400 的死連結

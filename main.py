@@ -1,4 +1,7 @@
+import logging
 import os
+import threading
+import time
 from flask import Flask, request, jsonify
 from dotenv import load_dotenv
 from linebot.v3 import WebhookParser
@@ -13,6 +16,12 @@ from scheduler.daily_job import (
 
 load_dotenv()
 
+# 用 logging 而非 print：會立即寫出，systemd 的 journalctl 才能即時看到
+logging.basicConfig(level=logging.INFO, format="%(levelname)s [%(name)s] %(message)s")
+for noisy in ("httpx", "httpx2"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+log = logging.getLogger("main")
+
 app = Flask(__name__)
 
 configuration = Configuration(access_token=os.getenv("LINE_CHANNEL_ACCESS_TOKEN"))
@@ -20,7 +29,25 @@ api_client = ApiClient(configuration)
 line_bot_api = MessagingApi(api_client)
 parser = WebhookParser(os.getenv("LINE_CHANNEL_SECRET"))
 
-init_db()
+def _run_background(func, *args):
+    threading.Thread(target=func, args=args, daemon=True).start()
+
+def _retry_init_db():
+    while True:
+        time.sleep(60)
+        try:
+            init_db()
+            log.info("資料庫已恢復連線")
+            return
+        except Exception as e:
+            log.error("資料庫仍無法連線，60 秒後重試：%s", e)
+
+# 資料庫暫時斷線時仍讓服務啟動，背景重試；否則 VM 重啟時會整個起不來
+try:
+    init_db()
+except Exception as e:
+    log.error("啟動時資料庫無法連線，改為背景重試：%s", e)
+    _run_background(_retry_init_db)
 
 def _authorized() -> bool:
     """驗證管理端點的存取金鑰（compare_digest 防時序攻擊）"""
@@ -29,10 +56,6 @@ def _authorized() -> bool:
     key = auth[7:] if auth.startswith("Bearer ") else ""
     admin_key = os.getenv("ADMIN_KEY", "")
     return bool(admin_key) and hmac.compare_digest(key, admin_key)
-
-def _run_background(func, *args):
-    import threading
-    threading.Thread(target=func, args=args, daemon=True).start()
 
 @app.route("/")
 def index():
@@ -81,7 +104,7 @@ if is_scheduler_enabled(run_directly=__name__ == "__main__"):
     # 啟動時立即執行一次爬蟲
     _run_background(run_crawl_job)
 else:
-    print("[scheduler] 本機模式：不啟動自動爬蟲與推播（要啟動請設 ENABLE_SCHEDULER=true）")
+    log.info("本機模式：不啟動自動爬蟲與推播（要啟動請設 ENABLE_SCHEDULER=true）")
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 5000))

@@ -1,8 +1,13 @@
+import hashlib
+import hmac
+import logging
 import os
 import psycopg
 from dotenv import load_dotenv
 
 load_dotenv()
+
+log = logging.getLogger("database")
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -43,6 +48,8 @@ def init_db():
         conn.execute("ALTER TABLE articles ADD COLUMN IF NOT EXISTS broadcasted_at TIMESTAMP")
         # 對話所在的群組 / 聊天室 ID（NULL=私訊），用來隔開私訊與群組的對話歷史
         conn.execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS chat_id TEXT")
+        # 媒體原始標題：title 會被 AI 改寫，去重必須比對原始標題
+        conn.execute("ALTER TABLE articles ADD COLUMN IF NOT EXISTS original_title TEXT")
         conn.commit()
 
 def article_exists(url) -> bool:
@@ -52,21 +59,25 @@ def article_exists(url) -> bool:
         return row is not None
 
 def title_exists(title) -> bool:
-    """檢查標題是否已存在（擋掉不同 URL、同標題的重複新聞）"""
+    """檢查原始標題是否已存在（擋掉不同 URL、同標題的重複新聞）"""
     with _get_conn() as conn:
-        row = conn.execute("SELECT 1 FROM articles WHERE title = %s", (title,)).fetchone()
+        row = conn.execute("SELECT 1 FROM articles WHERE original_title = %s", (title,)).fetchone()
         return row is not None
 
-def save_article(title, content, summary, url, source, published_at):
+def save_article(title, content, summary, url, source, published_at, original_title=None):
     try:
         with _get_conn() as conn:
             conn.execute(
-                "INSERT INTO articles (title, content, summary, url, source, published_at) VALUES (%s, %s, %s, %s, %s, %s)",
-                (title, content, summary, url, source, published_at)
+                "INSERT INTO articles (title, content, summary, url, source, published_at, original_title) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (title, content, summary, url, source, published_at, original_title)
             )
             conn.commit()
             return True
-    except Exception:
+    except psycopg.errors.UniqueViolation:
+        return False
+    except Exception as e:
+        log.error("文章存檔失敗：%s", e)
         return False
 
 def search_articles(keyword):
@@ -89,6 +100,27 @@ def save_user(line_user_id):
             "INSERT INTO users (line_user_id) VALUES (%s) ON CONFLICT DO NOTHING",
             (line_user_id,)
         )
+        conn.commit()
+
+def _anonymous_key(line_user_id) -> str:
+    """用戶刪除資料後的去識別化代碼（單向雜湊，無法還原成 user_id）"""
+    secret = os.getenv("LINE_CHANNEL_SECRET", "").encode()
+    return "deleted:" + hmac.new(secret, line_user_id.encode(), hashlib.sha256).hexdigest()
+
+def delete_user_data(line_user_id):
+    """
+    刪除該用戶的 ID 與所有對話。
+    最近 24 小時的使用「次數」改以去識別化代碼保留（不含 ID 與內容），
+    否則反覆刪除就能繞過每日限額；由每日清理移除。
+    """
+    with _get_conn() as conn:
+        conn.execute("DELETE FROM users WHERE line_user_id = %s", (line_user_id,))
+        conn.execute(
+            "UPDATE conversations SET line_user_id = %s, content = '', chat_id = NULL "
+            "WHERE line_user_id = %s AND role = 'user' AND created_at >= NOW() - INTERVAL '24 hours'",
+            (_anonymous_key(line_user_id), line_user_id)
+        )
+        conn.execute("DELETE FROM conversations WHERE line_user_id = %s", (line_user_id,))
         conn.commit()
 
 def has_broadcast_within(hours: int = 12) -> bool:
@@ -225,13 +257,13 @@ def save_message(line_user_id, role, content, chat_id=None):
         conn.commit()
 
 def count_recent_user_messages(line_user_id, hours: int = 24) -> int:
-    """計算用戶在最近 N 小時內傳送的訊息數（防濫用限額用）"""
+    """計算用戶在最近 N 小時內傳送的訊息數（防濫用限額用，含刪除資料前的次數）"""
     with _get_conn() as conn:
         row = conn.execute(
             "SELECT COUNT(*) FROM conversations "
-            "WHERE line_user_id = %s AND role = 'user' "
+            "WHERE line_user_id = ANY(%s) AND role = 'user' "
             "AND created_at >= NOW() - make_interval(hours => %s)",
-            (line_user_id, hours)
+            ([line_user_id, _anonymous_key(line_user_id)], hours)
         ).fetchone()
     return row[0]
 
@@ -251,6 +283,22 @@ def get_db_size_mb() -> float:
         row = conn.execute("SELECT pg_database_size(current_database())").fetchone()
     return round(row[0] / 1024 / 1024, 1)
 
+def get_live_db_size_mb() -> float:
+    """
+    扣除文章表「已刪除但未歸還」的空間後的容量（MB）。
+    PostgreSQL 刪除資料後檔案不會變小（空間留給新資料重複使用），
+    若直接看檔案大小決定要不要刪文章，超標後會每天一直刪下去。
+    """
+    with _get_conn() as conn:
+        total, table, live = conn.execute(
+            "SELECT pg_database_size(current_database()), pg_total_relation_size('articles'), "
+            "(SELECT COALESCE(SUM(100 + COALESCE(pg_column_size(title), 0) "
+            " + COALESCE(pg_column_size(content), 0) + COALESCE(pg_column_size(summary), 0) "
+            " + COALESCE(pg_column_size(url), 0) + COALESCE(pg_column_size(original_title), 0)), 0) "
+            " FROM articles)"
+        ).fetchone()
+    return round((total - table + int(live)) / 1024 / 1024, 1)
+
 def trim_oldest_articles(percent: int = 20) -> int:
     """刪除最舊的 N% 文章（容量保護用），回傳刪除筆數。只動 articles，不碰 users。"""
     with _get_conn() as conn:
@@ -269,10 +317,11 @@ def trim_oldest_articles(percent: int = 20) -> int:
     return deleted
 
 def cleanup_old_conversations(days: int = 30) -> int:
-    """刪除超過 N 天的舊對話紀錄，回傳刪除筆數"""
+    """刪除超過 N 天的舊對話，以及超過 24 小時的去識別化次數紀錄，回傳刪除筆數"""
     with _get_conn() as conn:
         cur = conn.execute(
-            "DELETE FROM conversations WHERE created_at < NOW() - make_interval(days => %s)",
+            "DELETE FROM conversations WHERE created_at < NOW() - make_interval(days => %s) "
+            "OR (line_user_id LIKE 'deleted:%%' AND created_at < NOW() - INTERVAL '24 hours')",
             (int(days),)
         )
         deleted = cur.rowcount

@@ -1,3 +1,4 @@
+import logging
 import os
 import threading
 from datetime import datetime, timedelta
@@ -9,8 +10,10 @@ from ai.summarizer import summarize_article, select_diverse_articles
 from db.database import (
     save_article, article_exists, title_exists, get_all_user_ids,
     get_articles_for_broadcast, mark_articles_broadcasted, has_broadcast_within,
-    cleanup_old_conversations, get_db_size_mb, trim_oldest_articles
+    cleanup_old_conversations, get_db_size_mb, get_live_db_size_mb, trim_oldest_articles
 )
+
+log = logging.getLogger("scheduler")
 
 # 免費方案容量 500 MB，達 80%（400 MB）時自動刪最舊的 20% 文章
 DB_SIZE_LIMIT_MB = 400
@@ -38,7 +41,7 @@ def is_scheduler_enabled(run_directly: bool) -> bool:
 
 def run_crawl_job():
     """每 3 小時執行一次，爬取新文章存入資料庫。"""
-    print("[crawler] 開始定期爬取詐騙資訊...")
+    log.info("[crawler] 開始定期爬取詐騙資訊...")
     articles = run_all_crawlers()
     new_count = 0
     for article in articles:
@@ -54,11 +57,12 @@ def run_crawl_job():
             summary=result["summary"],
             url=article["url"],
             source=article.get("source", "news"),
-            published_at=article.get("published_at", "")
+            published_at=article.get("published_at", ""),
+            original_title=article["title"]
         )
         if saved:
             new_count += 1
-    print(f"[crawler] 新增 {new_count} 篇文章")
+    log.info(f"[crawler] 新增 {new_count} 篇文章")
 
 def run_broadcast_job(line_bot_api):
     """每天早上 9:00 執行，推播今日詐騙摘要給所有用戶。"""
@@ -66,24 +70,24 @@ def run_broadcast_job(line_bot_api):
         _broadcast(line_bot_api)
 
 def _broadcast(line_bot_api):
-    print("[broadcast] 開始每日推播...")
+    log.info("[broadcast] 開始每日推播...")
 
     # 防重複推播：每日排程、重啟補推、手動端點都可能觸發，
     # 若 12 小時內已推播過就跳過，確保一天只推一次
     if has_broadcast_within(hours=12):
-        print("[broadcast] 12 小時內已推播，跳過")
+        log.info("[broadcast] 12 小時內已推播，跳過")
         return
 
     user_ids = get_all_user_ids()
     if not user_ids:
-        print("[broadcast] 無用戶，跳過推播")
+        log.info("[broadcast] 無用戶，跳過推播")
         return
 
     # 多撈候選文章，用 AI 挑出主題最不重複的 5 篇
     candidates = get_articles_for_broadcast(limit=15)
     latest = select_diverse_articles(candidates, limit=5)
     if not latest:
-        print("[broadcast] 無新文章可推播（今日略過）")
+        log.info("[broadcast] 無新文章可推播（今日略過）")
         return
 
     # 每篇文章一則訊息，好讀且預覽卡片各歸各（LINE 單次上限 5 則）
@@ -102,28 +106,28 @@ def _broadcast(line_bot_api):
         line_bot_api.broadcast(BroadcastRequest(messages=messages))
         # 推播成功才標記已推，避免發送失敗卻被記為已推導致漏推
         mark_articles_broadcasted([a["id"] for a in latest])
-        print(f"[broadcast] 推播完成（{total} 則）")
+        log.info(f"[broadcast] 推播完成（{total} 則）")
     except Exception as e:
-        print(f"[broadcast] 推播失敗: {e}")
+        log.error(f"[broadcast] 推播失敗: {e}")
 
 def run_cleanup_job():
     """每天凌晨 4:00 執行：清除 30 天前舊對話 + 容量超標時刪最舊文章。"""
     try:
         deleted = cleanup_old_conversations(days=30)
-        print(f"[cleanup] 清除 {deleted} 筆舊對話")
+        log.info(f"[cleanup] 清除 {deleted} 筆舊對話")
     except Exception as e:
-        print(f"[cleanup] 對話清理失敗: {e}")
+        log.error(f"[cleanup] 對話清理失敗: {e}")
 
     # 容量保護：超過門檻才動作，每次只刪最舊的 20%
     try:
-        size_mb = get_db_size_mb()
-        if size_mb >= DB_SIZE_LIMIT_MB:
+        size_mb, live_mb = get_db_size_mb(), get_live_db_size_mb()
+        log.info("[cleanup] 資料庫檔案 %s MB，實際資料 %s MB", size_mb, live_mb)
+        # 以實際資料量判斷：刪除後檔案不會變小，看檔案大小會每天一直刪
+        if live_mb >= DB_SIZE_LIMIT_MB:
             trimmed = trim_oldest_articles(percent=20)
-            print(f"[cleanup] 容量 {size_mb}MB 超標，刪除最舊 {trimmed} 篇文章")
-        else:
-            print(f"[cleanup] 容量 {size_mb}MB，正常")
+            log.warning("[cleanup] 容量超標，刪除最舊 %s 篇文章", trimmed)
     except Exception as e:
-        print(f"[cleanup] 容量檢查失敗: {e}")
+        log.error(f"[cleanup] 容量檢查失敗: {e}")
 
 def get_scheduler(line_bot_api, now: datetime = None):
     now = now or datetime.now(TIMEZONE)

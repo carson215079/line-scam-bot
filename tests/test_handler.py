@@ -1,4 +1,5 @@
-"""以真實的 LINE 事件格式打 /callback，驗證群組隱私與防濫用限額。"""
+"""以真實的 LINE 事件格式打 /callback，驗證隱私、防濫用限額與訊息組成。"""
+import itertools
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -18,7 +19,7 @@ ROOM = {"type": "room", "roomId": "R1", "userId": "U1"}
 class FakeStore:
     """記憶體版資料庫，介面與 db.database 相同"""
     def __init__(self):
-        self.users, self.rows = [], []
+        self.users, self.rows, self.deleted = [], [], []
 
     def save_user(self, user_id):
         self.users.append(user_id)
@@ -35,13 +36,16 @@ class FakeStore:
     def count_recent_total_messages(self, hours=24):
         return sum(1 for _, r, _, _ in self.rows if r == "user")
 
+    def delete_user_data(self, user_id):
+        self.deleted.append(user_id)
+
 
 @pytest.fixture
 def bot(mocker):
     store, line = FakeStore(), MagicMock()
     line.get_bot_info.return_value.user_id = "UBOT"
     for name in ("save_user", "save_message", "get_conversation_history",
-                 "count_recent_user_messages", "count_recent_total_messages"):
+                 "count_recent_user_messages", "count_recent_total_messages", "delete_user_data"):
         mocker.patch.object(handler, name, getattr(store, name), create=True)
     mocker.patch.object(handler, "search_articles", return_value=[])
     mocker.patch.object(handler, "extract_scam_keyword", return_value="")
@@ -50,21 +54,26 @@ def bot(mocker):
     app = Flask("test")
     app.register_blueprint(handler.create_handler(line, parser, MagicMock()))
 
-    def send(source, text, mention=None):
+    event_ids = itertools.count()
+
+    def send(source, text, mention=None, event_id=None):
         message = {"id": "1", "type": "text", "text": text, "quoteToken": "q"}
         if mention:
             message["mention"] = mention
+        send_event("message", source, event_id=event_id, message=message, replyToken="r")
+
+    def send_event(event_type, source, event_id=None, **fields):
         parser.parse.return_value = [Event.from_dict({
-            "type": "message", "source": source, "timestamp": 1, "mode": "active",
-            "webhookEventId": "E1", "deliveryContext": {"isRedelivery": False},
-            "replyToken": "r", "message": message,
+            "type": event_type, "source": source, "timestamp": 1, "mode": "active",
+            "webhookEventId": event_id or f"E{next(event_ids)}",
+            "deliveryContext": {"isRedelivery": False}, **fields,
         })]
         assert app.test_client().post("/callback", data="{}").status_code == 200
 
     def last_reply():
         return line.reply_message.call_args.args[0].messages[0].text
 
-    return SimpleNamespace(send=send, store=store, line=line, ai=ai, last_reply=last_reply)
+    return SimpleNamespace(send=send, send_event=send_event, store=store, line=line, ai=ai, last_reply=last_reply)
 
 
 @pytest.mark.parametrize("source", [GROUP, ROOM])
@@ -137,3 +146,73 @@ def test_message_counts_toward_limit_before_ai_is_called(bot):
     bot.ai.side_effect = lambda *a, **k: counted.append(bot.store.count_recent_user_messages("U1")) or "AI 回覆"
     bot.send(PRIVATE, "投資詐騙")
     assert counted == [1]
+
+
+# --- 隱私 ---
+
+def test_blocking_the_bot_deletes_user_data(bot):
+    bot.send_event("unfollow", PRIVATE)
+    assert bot.store.deleted == ["U1"]
+
+
+def test_user_can_delete_own_data_without_being_recorded_again(bot):
+    bot.send(PRIVATE, "刪除我的資料")
+    assert bot.store.deleted == ["U1"]
+    assert bot.store.users == [] and bot.store.rows == []
+    assert "已刪除" in bot.last_reply()
+    assert not bot.ai.called
+
+
+def test_delete_command_in_group_asks_for_private_chat(bot):
+    bot.send(GROUP, "@bot 刪除我的資料", TAG_BOT)
+    assert bot.store.deleted == []
+    assert "私訊" in bot.last_reply()
+
+
+def test_new_friend_is_told_how_data_is_used(bot):
+    bot.send_event("follow", PRIVATE, replyToken="r", follow={"isUnblocked": False})
+    assert bot.store.users == ["U1"]
+    for fact in ("AI", "30 天", "刪除我的資料"):
+        assert fact in bot.last_reply()
+
+
+def test_group_is_told_how_data_is_used_when_bot_joins(bot):
+    bot.send_event("join", GROUP_ANONYMOUS, replyToken="r")
+    assert "30 天" in bot.last_reply()
+
+
+def test_privacy_command_shows_notice_without_calling_ai(bot):
+    bot.send(PRIVATE, "隱私")
+    assert "30 天" in bot.last_reply()
+    assert not bot.ai.called
+
+
+# --- LINE 重送 ---
+
+def test_redelivered_event_is_answered_once(bot):
+    bot.send(PRIVATE, "投資詐騙", event_id="SAME")
+    bot.send(PRIVATE, "投資詐騙", event_id="SAME")
+    assert bot.ai.call_count == 1
+
+
+# --- 連結訊息 ---
+
+def test_long_links_are_never_cut():
+    urls = [f"https://example.com/{i}/" + "x" * 200 for i in range(3)]
+    text = handler.build_messages("回覆", [{"title": "詐騙", "url": u} for u in urls])[-1]
+    assert [line for line in text.split("\n") if line.startswith("https://")] == urls
+
+
+def test_links_that_do_not_fit_are_dropped_whole():
+    urls = [f"https://example.com/{i}/" + "x" * 3000 for i in range(3)]
+    text = handler.build_messages("回覆", [{"title": "詐騙", "url": u} for u in urls])[-1]
+    assert len(text) <= 5000
+    assert [line for line in text.split("\n") if line.startswith("https://")] == urls[:1]
+
+
+def test_long_question_still_gives_a_usable_search_link():
+    from urllib.parse import urlparse, parse_qs
+    text = handler.build_messages("回覆", [], keyword="請問這是詐騙嗎" * 500)[-1]
+    url = text.split("\n")[-1]
+    assert len(text) <= 5000
+    assert parse_qs(urlparse(url).query)["ceid"] == ["TW:zh-Hant"]

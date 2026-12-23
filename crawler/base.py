@@ -1,6 +1,9 @@
+import logging
 import requests
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
+
+log = logging.getLogger("crawler")
 
 UA_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
@@ -51,7 +54,8 @@ def fetch_article_text(url: str, max_chars: int = 2000) -> str:
         paragraphs = [p.get_text(strip=True) for p in soup.find_all("p")]
         text = "\n".join(p for p in paragraphs if len(p) > 20)
         return text[:max_chars]
-    except Exception:
+    except Exception as e:
+        log.warning("內文抓取失敗，改用標題：%s", e)
         return ""
 
 class BaseCrawler(ABC):
@@ -87,7 +91,7 @@ class RssKeywordCrawler(BaseCrawler):
                     "published_at": pub_date,
                 })
         except Exception as e:
-            print(f"[{self.name}] 爬取失敗: {e}")
+            log.error(f"[{self.name}] 爬取失敗: {e}")
         return articles
 
 def run_all_crawlers() -> list:
@@ -96,5 +100,5 @@ def run_all_crawlers() -> list:
         try:
             results.extend(RssKeywordCrawler(name, feed_url).fetch())
         except Exception as e:
-            print(f"[crawler] {name} 爬取失敗: {e}")
+            log.error(f"[crawler] {name} 爬取失敗: {e}")
     return results

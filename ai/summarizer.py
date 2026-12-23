@@ -1,4 +1,6 @@
+import logging
 import os
+import re
 from anthropic import Anthropic
 from dotenv import load_dotenv
 
@@ -13,7 +15,31 @@ client = Anthropic(
     timeout=AI_TIMEOUT_SECONDS,
     max_retries=1,
 )
-MODEL = "claude-haiku-4-5-20251001"
+MODEL = "claude-haiku-5-5"
+log = logging.getLogger("ai")
+
+def _ask(purpose: str, system: str, content, max_tokens: int, history: list = None, **options) -> str:
+    """
+    呼叫 AI 並回傳文字。所有 AI 功能共用，換模型或調參數只改這裡。
+    失敗時記錄原因（不記錄用戶內容）後往外拋，由呼叫端決定替代回覆。
+    """
+    try:
+        message = client.messages.create(
+            model=MODEL,
+            max_tokens=max_tokens,
+            system=system,
+            messages=[*(history or []), {"role": "user", "content": content}],
+            # 預設會先思考再回答，會變慢且佔用 max_tokens；本專案都是簡短任務，關閉
+            thinking={"type": "disabled"},
+            **options
+        )
+        text = "".join(b.text for b in message.content if b.type == "text").strip()
+        if not text:
+            raise ValueError(f"AI 沒有回傳文字（stop_reason={message.stop_reason}）")
+        return text
+    except Exception as e:
+        log.error("AI 呼叫失敗（%s）：%s", purpose, e)
+        raise
 
 SYSTEM_PROMPT = """你是「防詐小幫手」，一個親切的詐騙防範助理。
 
@@ -50,22 +76,15 @@ def summarize_article(title: str, content: str) -> dict:
     摘要：80 字以內，不限形式（詐騙案例、宣導活動皆可）。
     """
     try:
-        message = client.messages.create(
-            model=MODEL,
-            max_tokens=200,
-            system=ARTICLE_SYSTEM_PROMPT,
-            messages=[{
-                "role": "user",
-                "content": (
-                    f"請根據以下新聞整理出標題與摘要：\n\n"
-                    f"原標題：{title}\n內容：{content[:1000]}\n\n"
-                    "回覆格式（只輸出這兩行，不要其他文字）：\n"
-                    "標題：（20字以內，清楚易懂）\n"
-                    "摘要：（80字以內，說明文章重點，不限詐騙手法，宣導類也可摘要宣導內容）"
-                )
-            }]
+        text = _ask(
+            "文章摘要", ARTICLE_SYSTEM_PROMPT,
+            f"請根據以下新聞整理出標題與摘要：\n\n"
+            f"原標題：{title}\n內容：{content[:1000]}\n\n"
+            "回覆格式（只輸出這兩行，不要其他文字）：\n"
+            "標題：（20字以內，清楚易懂）\n"
+            "摘要：（80字以內，說明文章重點，不限詐騙手法，宣導類也可摘要宣導內容）",
+            max_tokens=400
         )
-        text = message.content[0].text.strip()
         ai_title, ai_summary = title, ""
         for line in text.split("\n"):
             if line.startswith("標題："):
@@ -85,26 +104,16 @@ def select_diverse_articles(articles: list, limit: int = 5) -> list:
         f"{i+1}. {a['title']}" for i, a in enumerate(articles)
     )
     try:
-        message = client.messages.create(
-            model=MODEL,
-            max_tokens=100,
-            system="你是新聞編輯，負責挑選主題不重複的新聞。只輸出數字編號，不要其他文字。",
-            messages=[{
-                "role": "user",
-                "content": (
-                    f"以下有 {len(articles)} 則新聞標題，請挑出 {limit} 則主題最不同的，"
-                    f"避免選到講同一件事的新聞。只輸出你選的編號，用逗號分隔：\n\n{numbered}"
-                )
-            }]
+        text = _ask(
+            "推播選文",
+            "你是新聞編輯，負責挑選主題不重複的新聞。只輸出數字編號，不要其他文字。",
+            f"以下有 {len(articles)} 則新聞標題，請挑出 {limit} 則主題最不同的，"
+            f"避免選到講同一件事的新聞。只輸出你選的編號，用逗號分隔：\n\n{numbered}",
+            max_tokens=150
         )
-        text = message.content[0].text.strip()
-        indices = []
-        for part in text.replace("、", ",").replace(" ", ",").split(","):
-            part = part.strip().rstrip(".").rstrip("。")
-            if part.isdigit():
-                idx = int(part) - 1
-                if 0 <= idx < len(articles):
-                    indices.append(idx)
+        # dict.fromkeys：去除重複編號並保留順序，避免同一篇推播兩次
+        numbers = dict.fromkeys(int(n) for n in re.findall(r"\d+", text))
+        indices = [n - 1 for n in numbers if 1 <= n <= len(articles)]
         if indices:
             return [articles[i] for i in indices[:limit]]
     except Exception:
@@ -115,16 +124,15 @@ def select_diverse_articles(articles: list, limit: int = 5) -> list:
 def extract_scam_keyword(text: str) -> str:
     """從整句話萃取適合搜尋的詐騙關鍵詞（例：「請問什麼是投資詐騙」→「投資詐騙」）"""
     try:
-        message = client.messages.create(
-            model=MODEL,
-            max_tokens=30,
-            timeout=KEYWORD_TIMEOUT_SECONDS,
-            system="你是關鍵字萃取工具。從用戶的句子中萃取最核心的詐騙類型關鍵詞（2-6 個字），只輸出關鍵詞本身，不要標點、不要說明。",
-            messages=[{"role": "user", "content": text}]
+        keyword = _ask(
+            "萃取關鍵字",
+            "你是關鍵字萃取工具。從用戶的句子中萃取最核心的詐騙類型關鍵詞（2-6 個字），只輸出關鍵詞本身，不要標點、不要說明。",
+            # 句子要包起來並重申任務，否則用戶問句會被當成問題直接回答
+            f"從以下句子萃取關鍵詞，不要回答句子的內容：\n<句子>\n{text}\n</句子>\n\n只輸出一個關鍵詞；與詐騙無關就輸出「無」。",
+            max_tokens=60, timeout=KEYWORD_TIMEOUT_SECONDS
         )
-        keyword = message.content[0].text.strip()
-        # 防止 AI 回覆過長或空白
-        if keyword and len(keyword) <= 10:
+        # 防止 AI 回覆過長
+        if keyword != "無" and len(keyword) <= 10:
             return keyword
         return ""
     except Exception:
@@ -133,36 +141,23 @@ def extract_scam_keyword(text: str) -> str:
 def analyze_image_for_scam(image_b64: str, media_type: str = "image/jpeg") -> tuple:
     """分析圖片是否涉及詐騙，回傳 (分析文字, 搜尋關鍵字)"""
     try:
-        message = client.messages.create(
-            model=MODEL,
-            max_tokens=500,
-            system=IMAGE_SYSTEM_PROMPT,
-            messages=[{
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": media_type,
-                            "data": image_b64,
-                        },
-                    },
-                    {
-                        "type": "text",
-                        "text": (
-                            "請分析這張圖片是否涉及詐騙，照以下格式回覆：\n\n"
-                            "【判斷】是 / 否 / 無法判斷\n\n"
-                            "【說明】詐騙手法與情境描述\n\n"
-                            "【防範】具體防範建議\n\n"
-                            "⚠️ 有疑問請撥 165 反詐騙專線\n\n"
-                            "關鍵字：（填入最符合的詐騙類型，例如：投資詐騙、假交友、釣魚網站）"
-                        )
-                    }
-                ]
-            }]
-        )
-        text = message.content[0].text.strip()
+        text = _ask("圖片分析", IMAGE_SYSTEM_PROMPT, [
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": media_type, "data": image_b64},
+            },
+            {
+                "type": "text",
+                "text": (
+                    "請分析這張圖片是否涉及詐騙，照以下格式回覆，全文 250 字以內：\n\n"
+                    "【判斷】是 / 否 / 無法判斷\n\n"
+                    "【說明】詐騙手法與情境描述\n\n"
+                    "【防範】具體防範建議\n\n"
+                    "⚠️ 有疑問請撥 165 反詐騙專線\n\n"
+                    "關鍵字：（填入最符合的詐騙類型，例如：投資詐騙、假交友、釣魚網站）"
+                )
+            }
+        ], max_tokens=800)
 
         # 擷取關鍵字並從回覆中移除該行
         keyword = "詐騙"
@@ -179,36 +174,18 @@ def analyze_image_for_scam(image_b64: str, media_type: str = "image/jpeg") -> tu
         return "抱歉，無法分析這張圖片，請改用文字描述您看到的內容。", "詐騙"
 
 def answer_keyword_query(keyword: str, articles: list, history: list = None) -> str:
-    messages = []
-
-    # 加入對話歷史
-    if history:
-        messages.extend(history)
-
     if not articles:
         # 資料庫沒有時，讓 AI 用本身知識回答
-        messages.append({
-            "role": "user",
-            "content": f"我想了解「{keyword}」相關的詐騙手法，請根據你的知識幫我說明這類詐騙的常見手法、受害情境與防範方式。"
-        })
+        content = f"我想了解「{keyword}」相關的詐騙手法，請根據你的知識幫我說明這類詐騙的常見手法、受害情境與防範方式。"
     else:
         article_texts = "\n\n".join([
             f"【{a['title']}】\n{a['summary']}"
             for a in articles
         ])
-        messages.append({
-            "role": "user",
-            "content": f"我想查詢「{keyword}」相關詐騙資訊。以下是最新相關新聞摘要，請用條列式整理重點與防範方式，嚴格限制 200 字以內：\n\n{article_texts}"
-        })
+        content = f"我想查詢「{keyword}」相關詐騙資訊。以下是最新相關新聞摘要，請用條列式整理重點與防範方式，嚴格限制 200 字以內：\n\n{article_texts}"
 
     try:
-        message = client.messages.create(
-            model=MODEL,
-            max_tokens=500,
-            system=SYSTEM_PROMPT,
-            messages=messages
-        )
-        return message.content[0].text
+        return _ask("問答", SYSTEM_PROMPT, content, max_tokens=800, history=history)
     except Exception:
         if articles:
             return "\n\n".join([f"【{a['title']}】\n{a['summary']}\n🔗 {a['url']}" for a in articles])

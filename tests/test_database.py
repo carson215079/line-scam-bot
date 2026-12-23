@@ -3,7 +3,9 @@ import pytest
 from db.database import (
     save_article, search_articles, get_all_user_ids,
     save_user, title_similarity, get_conversation_history, save_message,
-    count_recent_user_messages, count_recent_total_messages
+    count_recent_user_messages, count_recent_total_messages,
+    delete_user_data, cleanup_old_conversations, title_exists,
+    get_db_size_mb, get_live_db_size_mb, _get_conn
 )
 
 def test_title_similarity_same_event_high():
@@ -69,3 +71,52 @@ def test_message_counts_cover_all_chats(test_db):
     save_message(uid, "assistant", "c")
     assert count_recent_user_messages(uid) == 2
     assert count_recent_total_messages() == before + 2
+
+def _rows(where, *params):
+    with _get_conn() as conn:
+        return conn.execute(f"SELECT line_user_id, content, chat_id FROM conversations WHERE {where}", params).fetchall()
+
+def test_delete_user_data_only_affects_that_user(test_db):
+    for uid in ("PYTEST_DEL_A", "PYTEST_DEL_B"):
+        save_user(uid)
+        save_message(uid, "user", "祕密")
+        save_message(uid, "assistant", "回覆", chat_id="PYTEST_G1")
+    delete_user_data("PYTEST_DEL_A")
+    ids = get_all_user_ids()
+    assert "PYTEST_DEL_A" not in ids and "PYTEST_DEL_B" in ids
+    assert _rows("line_user_id = 'PYTEST_DEL_A'") == []
+    assert len(_rows("line_user_id = 'PYTEST_DEL_B'")) == 2
+    delete_user_data("PYTEST_DEL_B")
+
+def test_deleting_data_does_not_reset_the_daily_limit(test_db):
+    """刪除後只留去識別化的次數（無 ID、無內容），隔天清除"""
+    uid = "PYTEST_LIMIT"
+    save_message(uid, "user", "祕密", chat_id="PYTEST_G1")
+    delete_user_data(uid)
+    assert count_recent_user_messages(uid) == 1
+    leftovers = _rows("line_user_id LIKE 'deleted:%%'")
+    assert leftovers and all(uid not in r[0] and r[1] == "" and r[2] is None for r in leftovers)
+    with _get_conn() as conn:
+        conn.execute("UPDATE conversations SET created_at = NOW() - INTERVAL '25 hours' WHERE line_user_id LIKE 'deleted:%'")
+        conn.commit()
+    cleanup_old_conversations(days=30)
+    assert _rows("line_user_id LIKE 'deleted:%%'") == []
+
+def test_title_exists_matches_original_title(test_db):
+    save_article("AI 改寫標題PYTEST", "內容", "摘要", TEST_URL_PREFIX + "t", "news", "", original_title="原始標題PYTEST")
+    assert title_exists("原始標題PYTEST")
+    assert not title_exists("別的標題PYTEST")
+
+def test_live_size_shrinks_after_delete_even_if_file_does_not(test_db):
+    import secrets
+    with _get_conn() as conn:
+        conn.cursor().executemany(
+            "INSERT INTO articles (title, content, url) VALUES ('t', %s, %s)",
+            [(secrets.token_hex(3000), f"{TEST_URL_PREFIX}big/{i}") for i in range(2000)])
+        conn.commit()
+    file_before, live_before = get_db_size_mb(), get_live_db_size_mb()
+    with _get_conn() as conn:
+        conn.execute("DELETE FROM articles WHERE url LIKE %s", (TEST_URL_PREFIX + "big/%",))
+        conn.commit()
+    assert get_db_size_mb() >= file_before - 1
+    assert get_live_db_size_mb() < live_before - 5

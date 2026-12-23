@@ -44,5 +44,5 @@ def test_db():
     with _get_conn() as conn:
         conn.execute("DELETE FROM articles WHERE url LIKE 'https://pytest.example/%'")
         conn.execute("DELETE FROM users WHERE line_user_id LIKE 'PYTEST_%'")
-        conn.execute("DELETE FROM conversations WHERE line_user_id LIKE 'PYTEST_%'")
+        conn.execute("DELETE FROM conversations WHERE line_user_id LIKE 'PYTEST_%' OR line_user_id LIKE 'deleted:%'")
         conn.commit()

@@ -1,16 +1,22 @@
 import base64
+import logging
+import threading
+import urllib.parse
+from collections import OrderedDict
 from flask import Blueprint, request, abort
 from linebot.v3.webhooks import (
     MessageEvent, TextMessageContent, ImageMessageContent,
-    FollowEvent, GroupSource, RoomSource
+    FollowEvent, UnfollowEvent, JoinEvent, GroupSource, RoomSource
 )
 from linebot.v3.messaging import TextMessage, ReplyMessageRequest, PushMessageRequest, MessagingApiBlob
 from db.database import (
     save_user, search_articles, save_message,
     get_conversation_history, get_db_stats,
-    count_recent_user_messages, count_recent_total_messages
+    count_recent_user_messages, count_recent_total_messages, delete_user_data
 )
 from ai.summarizer import answer_keyword_query, analyze_image_for_scam, extract_scam_keyword
+
+log = logging.getLogger("handler")
 
 # 每人每 24 小時的訊息上限（超過即不呼叫 AI，避免 API 額度被惡意燒光）
 DAILY_MESSAGE_LIMIT = 30
@@ -26,6 +32,47 @@ GLOBAL_LIMIT_REPLY = (
 )
 # 拿不到 user_id 的群組成員：只記一筆次數供限額計算，不保存對話內容
 ANONYMOUS_PLACEHOLDER = "[未識別成員]"
+
+DELETE_COMMAND = "刪除我的資料"
+PRIVACY_COMMANDS = ("隱私", "隱私說明")
+PRIVACY_NOTICE = (
+    "🔒 隱私說明\n\n"
+    "• 您傳送的文字與圖片會交由 AI 服務（Anthropic Claude）分析\n"
+    "• 會記錄您的 LINE 使用者代碼；對話文字保存約 30 天後自動刪除，圖片不保存\n"
+    "• 在群組中，只處理有 @ 我的訊息\n"
+    "• 請勿傳送密碼、驗證碼、身分證字號或完整卡號\n\n"
+    f"私訊傳送「{DELETE_COMMAND}」可立即刪除您的資料，封鎖本帳號也會自動刪除。\n"
+    "傳送「隱私」可再次查看本說明。"
+)
+WELCOME_REPLY = (
+    "您好，我是防詐小幫手 👋\n"
+    "傳送可疑訊息、截圖或詐騙關鍵字，我會幫您分析。\n"
+    "如已受騙或匯款，請立即撥打 165。\n\n"
+) + PRIVACY_NOTICE
+DATA_DELETED_REPLY = (
+    "✅ 已刪除您的使用者代碼與所有對話紀錄。\n\n"
+    "為防止濫用，今日的使用次數會以無法辨識身分的代碼保留約 1 天。\n"
+    "若您再次傳訊息，會重新開始記錄。"
+)
+DELETE_IN_PRIVATE_REPLY = f"為保護您的隱私，請私訊我並傳送「{DELETE_COMMAND}」。"
+
+LINE_TEXT_LIMIT = 5000  # LINE 單則文字訊息上限
+SEEN_EVENTS_LIMIT = 1000
+
+class SeenEvents:
+    """記住最近處理過的 LINE 事件 ID，避免 LINE 重送時重複回覆（單一 worker，存記憶體即可）"""
+    def __init__(self):
+        self._ids = OrderedDict()
+        self._lock = threading.Lock()
+
+    def is_duplicate(self, event_id: str) -> bool:
+        with self._lock:
+            if event_id in self._ids:
+                return True
+            self._ids[event_id] = True
+            if len(self._ids) > SEEN_EVENTS_LIMIT:
+                self._ids.popitem(last=False)
+            return False
 
 def get_chat_id(source):
     """群組 / 多人聊天室回傳其 ID，私訊回傳 None"""
@@ -109,19 +156,17 @@ def build_messages(reply_text: str, articles: list, keyword: str = "") -> list:
     messages = list(ai_messages)
 
     if articles:
-        links = "\n\n".join([
-            f"🔗 {a['title']}\n{a['url']}"
-            for a in articles[:3]
-        ])
-        link_msg = f"📰 相關新聞連結：\n\n{links}"
+        link_msg = "📰 相關新聞連結："
+        for a in articles[:3]:
+            item = f"\n\n🔗 {a['title'][:100]}\n{a['url']}"
+            # 放不下就整則略過；網址切一半會打不開
+            if len(link_msg) + len(item) <= LINE_TEXT_LIMIT:
+                link_msg += item
     else:
-        import urllib.parse
-        query = urllib.parse.quote(keyword or "詐騙")
+        query = urllib.parse.quote((keyword or "詐騙")[:50])
         search_url = f"https://news.google.com/search?q={query}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
         link_msg = f"📰 目前資料庫尚無相關新聞，可至 Google 新聞搜尋最新資訊：\n\n{search_url}"
 
-    if len(link_msg) > 300:
-        link_msg = link_msg[:297] + "..."
     messages.append(link_msg)
 
     return messages
@@ -129,11 +174,13 @@ def build_messages(reply_text: str, articles: list, keyword: str = "") -> list:
 def create_handler(line_bot_api, parser, api_client):
     blob_api = MessagingApiBlob(api_client)
     bp = Blueprint("handler", __name__)
+    seen_events = SeenEvents()
 
     # 取得機器人自己的 user_id，供群組 @TAG 比對
     try:
         bot_user_id = line_bot_api.get_bot_info().user_id
-    except Exception:
+    except Exception as e:
+        log.error("無法取得機器人 ID，群組 @ 判斷改用 LINE 提供的 is_self：%s", e)
         bot_user_id = None
 
     def safe_reply(event, messages: list):
@@ -144,7 +191,7 @@ def create_handler(line_bot_api, parser, api_client):
                 messages=messages
             ))
         except Exception as e:
-            print(f"[handler] reply 失敗，改用 push: {e}")
+            log.warning("reply 失敗，改用 push：%s", e)
             target_id = get_chat_id(event.source) or getattr(event.source, "user_id", None)
             if target_id:
                 line_bot_api.push_message(PushMessageRequest(
@@ -165,8 +212,21 @@ def create_handler(line_bot_api, parser, api_client):
             if not user_message:
                 return
         else:
-            save_user(user_id)
             user_message = event.message.text.strip()
+
+        if user_message in PRIVACY_COMMANDS:
+            safe_reply(event, [TextMessage(text=PRIVACY_NOTICE)])
+            return
+        if user_message == DELETE_COMMAND:
+            if chat_id:
+                safe_reply(event, [TextMessage(text=DELETE_IN_PRIVATE_REPLY)])
+            else:
+                delete_user_data(user_id)
+                safe_reply(event, [TextMessage(text=DATA_DELETED_REPLY)])
+            return
+
+        if not chat_id:
+            save_user(user_id)
 
         # 統計指令
         if user_message == "統計":
@@ -232,7 +292,8 @@ def create_handler(line_bot_api, parser, api_client):
             content = blob_api.get_message_content(event.message.id)
             image_b64 = base64.standard_b64encode(content).decode("utf-8")
             analysis, keyword = analyze_image_for_scam(image_b64)
-        except Exception:
+        except Exception as e:
+            log.error("圖片讀取失敗：%s", e)
             analysis = "抱歉，圖片讀取失敗，請重新傳送或改用文字描述。"
             keyword = "詐騙"
 
@@ -255,14 +316,22 @@ def create_handler(line_bot_api, parser, api_client):
         for event in events:
             # 單一事件失敗不影響其他事件處理
             try:
+                if seen_events.is_duplicate(event.webhook_event_id):
+                    log.info("略過 LINE 重送的事件")
+                    continue
                 if isinstance(event, FollowEvent):
                     save_user(event.source.user_id)
+                    safe_reply(event, [TextMessage(text=WELCOME_REPLY)])
+                elif isinstance(event, UnfollowEvent):
+                    delete_user_data(event.source.user_id)
+                elif isinstance(event, JoinEvent):
+                    safe_reply(event, [TextMessage(text=PRIVACY_NOTICE)])
                 elif isinstance(event, MessageEvent) and isinstance(event.message, TextMessageContent):
                     handle_text(event)
                 elif isinstance(event, MessageEvent) and isinstance(event.message, ImageMessageContent):
                     handle_image(event)
             except Exception as e:
-                print(f"[handler] 處理事件失敗: {e}")
+                log.error("處理事件失敗：%s", e)
 
         return "OK"
 

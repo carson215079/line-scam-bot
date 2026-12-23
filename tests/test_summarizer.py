@@ -1,14 +1,22 @@
-import pytest
-import os
-import sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import logging
+from types import SimpleNamespace
 
-from ai.summarizer import summarize_article, answer_keyword_query
+import anthropic
+import pytest
+
+import ai.summarizer as summarizer
+from ai.summarizer import summarize_article, answer_keyword_query, select_diverse_articles
+
+# anthropic 2.x 起改用 httpx2
+ANTHROPIC_USES_HTTPX2 = int(anthropic.__version__.split(".")[0]) >= 2
+
+def text_block(text):
+    return SimpleNamespace(type="text", text=text)
 
 def test_summarize_article_returns_dict(mocker):
     """summarize_article 回傳 {title, summary} 字典"""
     mock_message = mocker.MagicMock()
-    mock_message.content = [mocker.MagicMock(text="標題：詐騙新標題\n摘要：這是一個詐騙摘要。")]
+    mock_message.content = [text_block("標題：詐騙新標題\n摘要：這是一個詐騙摘要。")]
     mock_client = mocker.MagicMock()
     mock_client.messages.create.return_value = mock_message
     mocker.patch("ai.summarizer.client", mock_client)
@@ -27,7 +35,7 @@ def test_summarize_article_returns_fallback_on_error(mocker):
 
 def test_answer_keyword_query_with_results(mocker):
     mock_message = mocker.MagicMock()
-    mock_message.content = [mocker.MagicMock(text="以下是相關詐騙案例...")]
+    mock_message.content = [text_block("以下是相關詐騙案例...")]
     mock_client = mocker.MagicMock()
     mock_client.messages.create.return_value = mock_message
     mocker.patch("ai.summarizer.client", mock_client)
@@ -38,7 +46,7 @@ def test_answer_keyword_query_with_results(mocker):
 def test_answer_keyword_query_no_results_uses_ai_knowledge(mocker):
     """資料庫無結果時，改用 AI 知識回答（不再回「找不到」）"""
     mock_message = mocker.MagicMock()
-    mock_message.content = [mocker.MagicMock(text="這類詐騙的常見手法是...")]
+    mock_message.content = [text_block("這類詐騙的常見手法是...")]
     mock_client = mocker.MagicMock()
     mock_client.messages.create.return_value = mock_message
     mocker.patch("ai.summarizer.client", mock_client)
@@ -48,8 +56,7 @@ def test_answer_keyword_query_no_results_uses_ai_knowledge(mocker):
 
 def test_slow_ai_gives_up_before_line_reply_token_expires(monkeypatch):
     """AI 卡住時要盡快放棄：萃取關鍵字＋回答的最長等待須在 60 秒內（LINE reply token 時效）"""
-    import httpx
-    import ai.summarizer as summarizer
+    httpx = pytest.importorskip("httpx2") if ANTHROPIC_USES_HTTPX2 else pytest.importorskip("httpx")
     waits = []
 
     def hang(request):
@@ -61,3 +68,36 @@ def test_slow_ai_gives_up_before_line_reply_token_expires(monkeypatch):
     assert summarizer.extract_scam_keyword("請問什麼是投資詐騙") == ""
     assert "165" in summarizer.answer_keyword_query("投資詐騙", [])
     assert sum(waits) <= 60
+
+def fake_reply(mocker, *blocks):
+    client = mocker.patch("ai.summarizer.client")
+    client.messages.create.return_value = SimpleNamespace(content=list(blocks), stop_reason="end_turn")
+    return client
+
+def test_answer_skips_non_text_blocks(mocker):
+    """新模型的回覆可能以 thinking 區塊開頭，不能假設第一塊就是文字"""
+    fake_reply(mocker, SimpleNamespace(type="thinking", thinking=""), text_block("回答"))
+    assert answer_keyword_query("投資詐騙", []) == "回答"
+
+def test_empty_ai_reply_falls_back_to_165(mocker):
+    """AI 拒答時 content 可能是空的，不可回傳空字串（LINE 會拒收）"""
+    fake_reply(mocker)
+    assert "165" in answer_keyword_query("投資詐騙", [])
+
+def test_ai_failure_is_logged(mocker, caplog):
+    client = mocker.patch("ai.summarizer.client")
+    client.messages.create.side_effect = Exception("credit balance too low")
+    with caplog.at_level(logging.ERROR):
+        answer_keyword_query("我的秘密問題", [])
+    assert "credit balance too low" in caplog.text
+    assert "我的秘密問題" not in caplog.text
+
+@pytest.mark.parametrize("reply,expected", [
+    ("1, 1, 3, 5, 7", [0, 2, 4, 6]),
+    ("以下是我選的：1、3、5", [0, 2, 4]),
+    ("99, 2", [1]),
+])
+def test_selected_articles_are_unique(mocker, reply, expected):
+    fake_reply(mocker, text_block(reply))
+    articles = [{"id": i, "title": f"t{i}"} for i in range(15)]
+    assert [a["id"] for a in select_diverse_articles(articles, 5)] == expected

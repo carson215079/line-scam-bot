@@ -17,6 +17,7 @@
 | 💬 **多輪對話** | 儲存對話歷史，支援上下文延續（私訊與群組分開）；30 天自動清理 |
 | 👥 **群組支援** | 加入群組後，@TAG 機器人即可查詢 |
 | 🛡️ **防濫用限額** | 每人每 24 小時 30 則、全體 300 則上限，超額不呼叫 AI |
+| 🔒 **隱私保護** | 加好友時告知資料用途；傳「刪除我的資料」或封鎖即刪除；對話約 30 天自動清除 |
 | 💾 **容量保護** | DB 達 400MB 時自動刪除最舊 20% 文章 |
 
 ---
@@ -28,7 +29,7 @@
 | 語言 | Python 3.12 |
 | Web Framework | Flask + gunicorn |
 | LINE SDK | line-bot-sdk v3 |
-| AI 模型 | Claude Haiku (`claude-haiku-4-5-20251001`) |
+| AI 模型 | Claude Haiku (`claude-haiku-5-5`) |
 | 資料庫 | PostgreSQL (psycopg3) — Supabase |
 | 排程 | APScheduler（VM 常駐） |
 | 部署 | Oracle Cloud Always Free VM（Ubuntu 24.04） |
@@ -155,7 +156,8 @@ pytest
 部署於 Oracle Cloud Always Free VM，透過 git pull 更新：
 
 ```
-本機修改 → git push → SSH 進 VM → git pull → sudo systemctl restart scam-bot
+本機修改 → git push → SSH 進 VM → git pull → venv/bin/pip install -U --upgrade-strategy eager -r requirements.txt
+→ sudo systemctl restart scam-bot
 ```
 
 ---
@@ -165,6 +167,8 @@ pytest
 | 指令 | 說明 |
 |---|---|
 | `統計` | 查詢資料庫文章數、用戶數、最新入庫時間、DB 容量 |
+| `隱私` | 查看資料如何使用與保存 |
+| `刪除我的資料`（限私訊）| 刪除使用者代碼與所有對話 |
 | `GET /admin/remigrate`（需 Authorization header）| 觸發舊資料重新整理（抓內文 + 重寫摘要）|
 
 ---
@@ -176,7 +180,7 @@ pytest
 | 階段 | 費用 |
 |---|---|
 | **開發（一次性）** | 約 USD $5（Anthropic API 儲值）|
-| **維護（每月）** | 5 人內約 TWD 3–82 元（僅 Anthropic API 依用量計費）|
+| **維護（每月）** | 5 人內約 TWD 10 元以內（僅 Anthropic API 依用量計費）|
 
 - Anthropic 為預付制，餘額用完即停，不會自動扣款（未開 Auto-recharge 時）
 - 已設每人每日 30 則上限，防止 API 額度被濫用
