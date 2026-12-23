@@ -18,19 +18,18 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 - DB：Supabase Tokyo，Session pooler，免費 500MB
 - 排程：APScheduler 在 VM 上直接運行（爬蟲 3hr / 推播 09:00，09-12 點間重啟會補推 / 清理 04:00）
 - HTTPS：Caddy + Let's Encrypt 自動憑證
-- 全專案檢視第一批修正（群組隱私、限額、AI 逾時、測試隔離、補推播）已寫好並通過全部測試，**尚未部署**
+- 全專案檢視第一批修正（群組隱私、限額、AI 逾時、測試隔離、補推播）已於 2026-12-23 部署，LINE 私訊與群組實測正常
 - GitHub：https://github.com/carson215079/line-scam-bot（公開，master）
 
 ## 待辦／未修
 
-1. 部署第一批修正（啟動時會自動新增 `conversations.chat_id` 欄位，可安全回退舊版）
-2. 隱私：封鎖機器人後未刪 user_id、無「刪除我的資料」指令、未告知訊息會送 Anthropic 並保存 30 天
-3. 功能錯誤：連結訊息超過 300 字被切斷；`title_exists` 比對到 AI 改寫後的標題而失效；AI 選文編號重複會推兩次；LINE 重送事件會重複回覆
-4. 容量保護：DELETE 後 `pg_database_size` 不一定變小，超標後可能每天再刪 20%
-5. LINE 免費額度：台灣免費方案每月 200 則、按人數計，約 7 位好友就超過（待至後台確認）
-6. 維運：AI 失敗無日誌、`print` 在 systemd 下延遲、DB 斷線時服務無法啟動、套件版本過舊未鎖定
-7. 模型 Haiku 4.5 已過官方保證期（2026-10-15）；換 Haiku 5.5 要連同思考模式與回應解析一起調整
-8. 改善：已匯款的緊急應對流程、圖片「否」加註警語、設定集中管理、請求大小上限、DB 強制 SSL、`setup.sh` 與實際 VM 不符、公開 repo 含 VM IP
+1. 隱私：封鎖機器人後未刪 user_id、無「刪除我的資料」指令、未告知訊息會送 Anthropic 並保存 30 天
+2. 功能錯誤：連結訊息超過 300 字被切斷；`title_exists` 比對到 AI 改寫後的標題而失效；AI 選文編號重複會推兩次；LINE 重送事件會重複回覆
+3. 容量保護：DELETE 後 `pg_database_size` 不一定變小，超標後可能每天再刪 20%
+4. LINE 免費額度：台灣免費方案每月 200 則、按人數計，約 7 位好友就超過（待至後台確認）
+5. 維運：AI 失敗無日誌、`print` 在 systemd 下延遲、DB 斷線時服務無法啟動、套件版本過舊未鎖定
+6. 模型 Haiku 4.5 已過官方保證期（2026-10-15）；換 Haiku 5.5 要連同思考模式與回應解析一起調整
+7. 改善：已匯款的緊急應對流程、圖片「否」加註警語、設定集中管理、請求大小上限、DB 強制 SSL、`setup.sh` 與實際 VM 不符、公開 repo 含 VM IP
 
 ## 規則（使用者明確要求，不可改）
 
@@ -49,11 +48,11 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 2. `pytest` 跑測試（不會連正式庫；資料庫測試需設 `TEST_DATABASE_URL`，可用 Docker 開臨時 `postgres:16`）
 3. `python main.py` 本地驗證（不啟動爬蟲與推播，但 `.env` 的資料庫仍是正式庫）
 4. 完成後更新 `CLAUDE.md`（覆蓋）與 `docs/PROGRESS.md`（附加一筆），再 commit
-5. 部署：`ssh ubuntu@140.238.62.14` → `cd line-scam-bot && git pull && sudo systemctl restart scam-bot`
+5. 部署：`ssh scam-bot` → `cd line-scam-bot && git pull && sudo systemctl restart scam-bot`
 
 ## 注意事項
 
-- **VM SSH**：`ssh -i <key> ubuntu@140.238.62.14`，金鑰在本機 Downloads
+- **VM SSH**：`ssh scam-bot`（別名設定在本機 SSH config；金鑰位置不寫進公開 repo）
 - **systemd 服務**：`scam-bot.service`（gunicorn）、`caddy.service`（HTTPS）
 - **DuckDNS**：每 5 分鐘 cron 自動更新 IP，子網域 `scam-bot-tw`
 - **排程開關**：gunicorn 預設啟動、`python main.py` 預設不啟動；`ENABLE_SCHEDULER=true/false` 可強制指定
