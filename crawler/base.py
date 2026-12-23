@@ -3,6 +3,8 @@ import requests
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 
+from config import TAIWAN_FEEDS
+
 log = logging.getLogger("crawler")
 
 UA_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -20,13 +22,6 @@ SCAM_KEYWORDS = [
 def is_scam_article(title: str) -> bool:
     """判斷標題是否為民眾受害／防詐宣導的新聞（含 SCAM_KEYWORDS 即收錄）。"""
     return any(k in title for k in SCAM_KEYWORDS)
-
-# 台灣媒體 RSS 來源（提供真實文章網址，免解碼）
-TAIWAN_FEEDS = [
-    ("中央社", "https://feeds.feedburner.com/rsscna/social"),
-    ("自由時報", "https://news.ltn.com.tw/rss/society.xml"),
-    ("ETtoday", "https://feeds.feedburner.com/ettoday/news"),
-]
 
 def fetch_article_text(url: str, max_chars: int = 2000) -> str:
     """

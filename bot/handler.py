@@ -9,6 +9,8 @@ from linebot.v3.webhooks import (
     FollowEvent, UnfollowEvent, JoinEvent, GroupSource, RoomSource
 )
 from linebot.v3.messaging import TextMessage, ReplyMessageRequest, PushMessageRequest, MessagingApiBlob
+from config import CONVERSATION_RETENTION_DAYS, DAILY_MESSAGE_LIMIT, GLOBAL_DAILY_LIMIT
+from bot.emergency import EMERGENCY_REPLY, is_emergency
 from db.database import (
     save_user, search_articles, save_message,
     get_conversation_history, get_db_stats,
@@ -18,12 +20,9 @@ from ai.summarizer import answer_keyword_query, analyze_image_for_scam, extract_
 
 log = logging.getLogger("handler")
 
-# 每人每 24 小時的訊息上限（超過即不呼叫 AI，避免 API 額度被惡意燒光）
-DAILY_MESSAGE_LIMIT = 30
-# 全體用戶每 24 小時的訊息總上限（最後一道防線，防多帳號一起燒額度）
-GLOBAL_DAILY_LIMIT = 300
+# 超過限額即不呼叫 AI，避免 API 額度被惡意燒光（上限在 config.py）
 LIMIT_EXCEEDED_REPLY = (
-    "今日的查詢次數已達上限（30 次），請明天再來詢問。\n\n"
+    f"今日的查詢次數已達上限（{DAILY_MESSAGE_LIMIT} 次），請明天再來詢問。\n\n"
     "如有緊急詐騙疑慮，請直接撥打 165 反詐騙諮詢專線。"
 )
 GLOBAL_LIMIT_REPLY = (
@@ -38,7 +37,7 @@ PRIVACY_COMMANDS = ("隱私", "隱私說明")
 PRIVACY_NOTICE = (
     "🔒 隱私說明\n\n"
     "• 您傳送的文字與圖片會交由 AI 服務（Anthropic Claude）分析\n"
-    "• 會記錄您的 LINE 使用者代碼；對話文字保存約 30 天後自動刪除，圖片不保存\n"
+    f"• 會記錄您的 LINE 使用者代碼；對話文字保存約 {CONVERSATION_RETENTION_DAYS} 天後自動刪除，圖片不保存\n"
     "• 在群組中，只處理有 @ 我的訊息\n"
     "• 請勿傳送密碼、驗證碼、身分證字號或完整卡號\n\n"
     f"私訊傳送「{DELETE_COMMAND}」可立即刪除您的資料，封鎖本帳號也會自動刪除。\n"
@@ -199,6 +198,41 @@ def create_handler(line_bot_api, parser, api_client):
                     messages=messages
                 ))
 
+    def answer_question(user_id, chat_id, user_message) -> list:
+        """搜尋新聞並由 AI 回答，回傳要發送的文字（超過限額則為提示）"""
+        if not chat_id:
+            save_user(user_id)
+
+        # 防濫用：超過每日限額就不呼叫 AI；無 user_id 的成員以群組為單位共用額度
+        limit_reply = get_limit_reply(user_id or chat_id)
+        if limit_reply:
+            return [limit_reply]
+
+        # 先取歷史再記錄本次訊息；記錄要在呼叫 AI 之前，連發時才會立刻計入限額
+        if user_id:
+            history = get_conversation_history(user_id, limit=6, chat_id=chat_id)
+            save_message(user_id, "user", user_message, chat_id=chat_id)
+        else:
+            history = []
+            save_message(chat_id, "user", ANONYMOUS_PLACEHOLDER, chat_id=chat_id)
+
+        # 先用原句搜尋；落空時讓 AI 萃取關鍵詞再搜一次
+        # （例：「請問什麼是投資詐騙」→「投資詐騙」）
+        search_keyword = user_message
+        articles = search_articles(user_message)
+        if not articles:
+            extracted = extract_scam_keyword(user_message)
+            if extracted and extracted != user_message:
+                search_keyword = extracted
+                articles = search_articles(extracted)
+
+        reply_text = answer_keyword_query(user_message, articles, history=history)
+
+        if user_id:
+            save_message(user_id, "assistant", reply_text, chat_id=chat_id)
+
+        return build_messages(reply_text, articles, keyword=search_keyword)
+
     def handle_text(event):
         chat_id = get_chat_id(event.source)
         # 群組中部分成員的 user_id 會是 None
@@ -225,9 +259,6 @@ def create_handler(line_bot_api, parser, api_client):
                 safe_reply(event, [TextMessage(text=DATA_DELETED_REPLY)])
             return
 
-        if not chat_id:
-            save_user(user_id)
-
         # 統計指令
         if user_message == "統計":
             stats = get_db_stats()
@@ -241,37 +272,18 @@ def create_handler(line_bot_api, parser, api_client):
             safe_reply(event, [TextMessage(text=reply_text)])
             return
 
-        # 防濫用：超過每日限額就不呼叫 AI；無 user_id 的成員以群組為單位共用額度
-        limit_reply = get_limit_reply(user_id or chat_id)
-        if limit_reply:
-            safe_reply(event, [TextMessage(text=limit_reply)])
-            return
-
-        # 先取歷史再記錄本次訊息；記錄要在呼叫 AI 之前，連發時才會立刻計入限額
-        if user_id:
-            history = get_conversation_history(user_id, limit=6, chat_id=chat_id)
-            save_message(user_id, "user", user_message, chat_id=chat_id)
-        else:
-            history = []
-            save_message(chat_id, "user", ANONYMOUS_PLACEHOLDER, chat_id=chat_id)
-
-        # 先用原句搜尋；落空時讓 AI 萃取關鍵詞再搜一次
-        # （例：「請問什麼是投資詐騙」→「投資詐騙」）
-        search_keyword = user_message
-        articles = search_articles(user_message)
-        if not articles:
-            extracted = extract_scam_keyword(user_message)
-            if extracted and extracted != user_message:
-                search_keyword = extracted
-                articles = search_articles(extracted)
-
-        reply_text = answer_keyword_query(user_message, articles, history=history)
-
-        if user_id:
-            save_message(user_id, "assistant", reply_text, chat_id=chat_id)
-
-        messages = build_messages(reply_text, articles, keyword=search_keyword)
-        safe_reply(event, [TextMessage(text=m) for m in messages])
+        emergency = is_emergency(user_message)
+        try:
+            texts = answer_question(user_id, chat_id, user_message)
+        except Exception as e:
+            # 已受害的用戶：即使資料庫或 AI 故障，也一定要給緊急步驟
+            if not emergency:
+                raise
+            log.error("回答失敗，只回覆緊急步驟：%s", e)
+            texts = []
+        if emergency:
+            texts = [EMERGENCY_REPLY, *texts]
+        safe_reply(event, [TextMessage(text=t) for t in texts])
 
     def handle_image(event):
         # 群組圖片不處理，避免干擾群組聊天

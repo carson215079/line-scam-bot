@@ -120,3 +120,17 @@ def test_live_size_shrinks_after_delete_even_if_file_does_not(test_db):
         conn.commit()
     assert get_db_size_mb() >= file_before - 1
     assert get_live_db_size_mb() < live_before - 5
+
+@pytest.mark.parametrize("url,expected", [
+    ("postgresql://u:p@h/db", "require"),
+    ("postgresql://u:p@h/db?sslmode=disable", "disable"),
+    ("postgresql://u:p@h/db?sslmode=verify-full", "verify-full"),
+])
+def test_connection_is_encrypted_unless_url_says_otherwise(mocker, url, expected):
+    import db.database as database
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    mocker.patch.object(database, "DATABASE_URL", url)
+    connect = mocker.patch("psycopg.connect")
+    database._get_conn()
+    used = make_conninfo(connect.call_args.args[0], **connect.call_args.kwargs)
+    assert conninfo_to_dict(used)["sslmode"] == expected

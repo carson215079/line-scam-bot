@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from linebot.v3 import WebhookParser
 from linebot.v3.messaging import Configuration, ApiClient, MessagingApi
 
+from config import MAX_REQUEST_BYTES
 from db.database import init_db
 from bot.handler import create_handler
 from scheduler.daily_job import (
@@ -23,6 +24,7 @@ for noisy in ("httpx", "httpx2"):
 log = logging.getLogger("main")
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES  # 防超大請求耗盡 VM 記憶體
 
 configuration = Configuration(access_token=os.getenv("LINE_CHANNEL_ACCESS_TOKEN"))
 api_client = ApiClient(configuration)
@@ -55,7 +57,7 @@ def _authorized() -> bool:
     auth = request.headers.get("Authorization", "")
     key = auth[7:] if auth.startswith("Bearer ") else ""
     admin_key = os.getenv("ADMIN_KEY", "")
-    return bool(admin_key) and hmac.compare_digest(key, admin_key)
+    return bool(admin_key) and hmac.compare_digest(key.encode(), admin_key.encode())
 
 @app.route("/")
 def index():

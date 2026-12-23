@@ -3,6 +3,7 @@ import hmac
 import logging
 import os
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -13,7 +14,11 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 
 def _get_conn():
     # 連不上時 10 秒就放棄，避免卡住 webhook 執行緒
-    return psycopg.connect(DATABASE_URL, connect_timeout=10)
+    options = {"connect_timeout": 10}
+    # 預設的 prefer 會在加密失敗時改用明文；強制加密（連線字串有指定時以它為準）
+    if "sslmode" not in conninfo_to_dict(DATABASE_URL or ""):
+        options["sslmode"] = "require"
+    return psycopg.connect(DATABASE_URL, **options)
 
 def init_db():
     with _get_conn() as conn:

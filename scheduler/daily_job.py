@@ -5,6 +5,11 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from apscheduler.schedulers.background import BackgroundScheduler
 from linebot.v3.messaging import TextMessage, BroadcastRequest
+from config import (
+    BROADCAST_ARTICLE_COUNT, BROADCAST_CANDIDATE_COUNT, BROADCAST_CATCHUP_UNTIL_HOUR,
+    BROADCAST_HOUR, CLEANUP_HOUR, CONVERSATION_RETENTION_DAYS, CRAWL_INTERVAL_HOURS,
+    DB_SIZE_LIMIT_MB, TRIM_PERCENT
+)
 from crawler.base import run_all_crawlers, fetch_article_text
 from ai.summarizer import summarize_article, select_diverse_articles
 from db.database import (
@@ -15,13 +20,7 @@ from db.database import (
 
 log = logging.getLogger("scheduler")
 
-# 免費方案容量 500 MB，達 80%（400 MB）時自動刪最舊的 20% 文章
-DB_SIZE_LIMIT_MB = 400
-
 TIMEZONE = ZoneInfo("Asia/Taipei")
-BROADCAST_HOUR = 9
-# 09:00 剛好在重啟時，中午前重啟完成就補推；太晚則不打擾用戶，等隔天
-BROADCAST_CATCHUP_UNTIL_HOUR = 12
 # APScheduler 預設只容忍遲到 1 秒，超過就整個跳過；放寬到 1 小時
 MISFIRE_GRACE_SECONDS = 3600
 
@@ -84,8 +83,8 @@ def _broadcast(line_bot_api):
         return
 
     # 多撈候選文章，用 AI 挑出主題最不重複的 5 篇
-    candidates = get_articles_for_broadcast(limit=15)
-    latest = select_diverse_articles(candidates, limit=5)
+    candidates = get_articles_for_broadcast(limit=BROADCAST_CANDIDATE_COUNT)
+    latest = select_diverse_articles(candidates, limit=BROADCAST_ARTICLE_COUNT)
     if not latest:
         log.info("[broadcast] 無新文章可推播（今日略過）")
         return
@@ -113,7 +112,7 @@ def _broadcast(line_bot_api):
 def run_cleanup_job():
     """每天凌晨 4:00 執行：清除 30 天前舊對話 + 容量超標時刪最舊文章。"""
     try:
-        deleted = cleanup_old_conversations(days=30)
+        deleted = cleanup_old_conversations(days=CONVERSATION_RETENTION_DAYS)
         log.info(f"[cleanup] 清除 {deleted} 筆舊對話")
     except Exception as e:
         log.error(f"[cleanup] 對話清理失敗: {e}")
@@ -124,7 +123,7 @@ def run_cleanup_job():
         log.info("[cleanup] 資料庫檔案 %s MB，實際資料 %s MB", size_mb, live_mb)
         # 以實際資料量判斷：刪除後檔案不會變小，看檔案大小會每天一直刪
         if live_mb >= DB_SIZE_LIMIT_MB:
-            trimmed = trim_oldest_articles(percent=20)
+            trimmed = trim_oldest_articles(percent=TRIM_PERCENT)
             log.warning("[cleanup] 容量超標，刪除最舊 %s 篇文章", trimmed)
     except Exception as e:
         log.error(f"[cleanup] 容量檢查失敗: {e}")
@@ -140,7 +139,7 @@ def get_scheduler(line_bot_api, now: datetime = None):
     scheduler.add_job(
         func=run_crawl_job,
         trigger="interval",
-        hours=3,
+        hours=CRAWL_INTERVAL_HOURS,
         id="crawl_job"
     )
 
@@ -167,7 +166,7 @@ def get_scheduler(line_bot_api, now: datetime = None):
     scheduler.add_job(
         func=run_cleanup_job,
         trigger="cron",
-        hour=4,
+        hour=CLEANUP_HOUR,
         minute=0,
         id="cleanup_job"
     )

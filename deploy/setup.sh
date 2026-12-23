@@ -22,7 +22,9 @@ pip install -r requirements.txt
 
 if [ ! -f .env ]; then
     echo "WARNING: .env not found. Create it manually before starting the service."
-    echo "Required vars: LINE_CHANNEL_ACCESS_TOKEN, LINE_CHANNEL_SECRET, ANTHROPIC_API_KEY, DATABASE_URL, ADMIN_KEY"
+    echo "Required vars: see .env.example"
+else
+    chmod 600 .env   # 只有服務帳號能讀取密鑰
 fi
 
 # --- Caddy ---
@@ -53,9 +55,13 @@ sudo ufw allow 443/tcp
 sudo ufw --force enable
 
 # --- SSH hardening ---
-sudo sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-sudo sed -i 's/^#*ChallengeResponseAuthentication.*/ChallengeResponseAuthentication no/' /etc/ssh/sshd_config
-sudo systemctl restart sshd
+# sshd 以「先讀到的值」為準，且會先載入 sshd_config.d/；用 00- 開頭才不會被雲端映像檔的預設蓋過
+sudo tee /etc/ssh/sshd_config.d/00-hardening.conf > /dev/null << 'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+EOF
+sudo sshd -t                  # 設定有誤就中止，避免把自己鎖在外面
+sudo systemctl restart ssh    # Ubuntu 24.04 的服務名稱是 ssh，不是 sshd
 
 # --- Auto security updates ---
 sudo apt install -y unattended-upgrades
@@ -64,7 +70,7 @@ echo 'Unattended-Upgrade::Automatic-Reboot "false";' | sudo tee /etc/apt/apt.con
 echo ""
 echo "=== Setup complete ==="
 echo "Next steps:"
-echo "  1. Create .env with required vars (if not done)"
+echo "  1. Create .env with required vars, then: chmod 600 .env"
 echo "  2. sudo systemctl start scam-bot"
 echo "  3. curl https://${DUCKDNS_DOMAIN}/"
 echo "  4. Update LINE webhook to https://${DUCKDNS_DOMAIN}/callback"

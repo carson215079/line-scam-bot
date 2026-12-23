@@ -4,7 +4,7 @@
 （load_dotenv 不會覆蓋已存在的環境變數，所以這裡先設定就會生效）
 
 要跑資料庫測試時，另外指定一個「測試專用」的 PostgreSQL：
-    TEST_DATABASE_URL=postgresql://postgres:test@localhost:5433/postgres
+    TEST_DATABASE_URL=postgresql://postgres:test@localhost:5433/postgres?sslmode=disable
 沒指定就自動略過資料庫測試。
 """
 import os

@@ -101,3 +101,15 @@ def test_selected_articles_are_unique(mocker, reply, expected):
     fake_reply(mocker, text_block(reply))
     articles = [{"id": i, "title": f"t{i}"} for i in range(15)]
     assert [a["id"] for a in select_diverse_articles(articles, 5)] == expected
+
+@pytest.mark.parametrize("verdict,warned", [("是", False), ("否", True), ("無法判斷", True)])
+def test_image_not_judged_scam_warns_it_may_still_be_unsafe(mocker, verdict, warned):
+    fake_reply(mocker, text_block(f"【判斷】{verdict}\n\n【說明】說明文字\n\n關鍵字：釣魚網站"))
+    text, keyword = summarizer.analyze_image_for_scam("aW1n")
+    assert ("不代表一定安全" in text) is warned
+    assert keyword == "釣魚網站"
+
+@pytest.mark.parametrize("raw", ["無（未發現詐騙特徵）", "無", "這張圖片看起來沒有任何詐騙的特徵"])
+def test_unusable_image_keyword_falls_back_to_general_search(mocker, raw):
+    fake_reply(mocker, text_block(f"【判斷】否\n\n關鍵字：{raw}"))
+    assert summarizer.analyze_image_for_scam("aW1n")[1] == "詐騙"

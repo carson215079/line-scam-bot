@@ -10,6 +10,7 @@
 |---|---|
 | 🔍 **關鍵字問答** | 傳入詐騙關鍵字，AI 從資料庫整理相關案例並提供防範建議；整句搜不到時自動萃取關鍵詞重搜 |
 | 🖼️ **圖片判斷** | 傳送可疑截圖，Claude Vision 判斷是否為詐騙（限私訊） |
+| 🚨 **緊急流程** | 用戶表示已匯款或被騙時，立即提供 165、銀行、保留證據等固定步驟 |
 | 📰 **每日推播** | 每天早上 9:00 自動推播最新詐騙資訊，每篇一則訊息 |
 | 🕷️ **自動爬蟲** | 每 3 小時從台灣媒體 RSS（中央社/自由/ETtoday）抓取，關鍵字過濾詐騙新聞 |
 | 🤖 **AI 摘要** | 抓取文章內文，AI 讀全文生成易懂的標題與摘要 |
@@ -42,11 +43,13 @@
 ```
 Linebot/
 ├── main.py                      # 入口，Flask app + 排程啟動
+├── config.py                    # 可調設定（模型、限額、排程時間、新聞來源）
 ├── requirements.txt
 ├── .env                         # 環境變數（不進版控）
 │
 ├── bot/
-│   └── handler.py               # LINE Webhook 處理
+│   ├── handler.py               # LINE Webhook 處理
+│   └── emergency.py             # 受害緊急流程（固定規則與文字）
 │
 ├── ai/
 │   └── summarizer.py            # AI 功能（摘要 / 問答 / 圖片分析 / 語意去重）
@@ -134,7 +137,7 @@ ADMIN_KEY                    # 管理端點的存取密碼（建議長隨機字�
 # 安裝依賴
 pip install -r requirements.txt
 
-# 建立 .env 並填入環境變數（見上方）
+# 複製 .env.example 為 .env 並填入環境變數
 
 # 啟動（本機預設不啟動爬蟲與推播；要啟動請設 ENABLE_SCHEDULER=true）
 python main.py

@@ -216,3 +216,38 @@ def test_long_question_still_gives_a_usable_search_link():
     url = text.split("\n")[-1]
     assert len(text) <= 5000
     assert parse_qs(urlparse(url).query)["ceid"] == ["TW:zh-Hant"]
+
+
+# --- 已受害的緊急流程 ---
+
+def test_victim_gets_emergency_steps_before_ai_answer(bot):
+    bot.send(PRIVATE, "我剛匯款了")
+    first, second = [m.text for m in bot.line.reply_message.call_args.args[0].messages][:2]
+    assert "165" in first and "銀行" in first
+    assert second == "AI 回覆"
+
+
+def test_normal_question_has_no_emergency_steps(bot):
+    bot.send(PRIVATE, "投資詐騙")
+    assert bot.last_reply() == "AI 回覆"
+
+
+def test_victim_over_limit_still_gets_emergency_steps(bot, mocker):
+    mocker.patch.object(handler, "DAILY_MESSAGE_LIMIT", 0)
+    bot.send(PRIVATE, "我被騙了")
+    assert "銀行" in bot.last_reply()
+    assert not bot.ai.called
+
+
+def test_victim_gets_emergency_steps_even_if_database_is_down(bot, mocker):
+    mocker.patch.object(handler, "save_user", side_effect=Exception("db down"))
+    bot.send(PRIVATE, "我被騙了")
+    assert "銀行" in bot.last_reply()
+
+
+def test_failure_when_replying_is_not_sent_twice(bot):
+    """回覆本身失敗時已改用 push，不可再補送一次緊急訊息"""
+    bot.line.reply_message.side_effect = Exception("x")
+    bot.line.push_message.side_effect = Exception("y")
+    bot.send(PRIVATE, "我被騙了")
+    assert bot.line.push_message.call_count == 1
