@@ -1,16 +1,16 @@
 import base64
 import logging
 import threading
-import urllib.parse
 from collections import OrderedDict
 from flask import Blueprint, request, abort
 from linebot.v3.webhooks import (
     MessageEvent, TextMessageContent, ImageMessageContent,
-    FollowEvent, UnfollowEvent, JoinEvent, GroupSource, RoomSource
+    FollowEvent, UnfollowEvent, JoinEvent, PostbackEvent, GroupSource, RoomSource
 )
-from linebot.v3.messaging import TextMessage, ReplyMessageRequest, PushMessageRequest, MessagingApiBlob
-from config import CONVERSATION_RETENTION_DAYS, DAILY_MESSAGE_LIMIT, GLOBAL_DAILY_LIMIT
-from bot.emergency import EMERGENCY_REPLY, is_emergency
+from linebot.v3.messaging import ReplyMessageRequest, PushMessageRequest, MessagingApiBlob
+from bot import cards
+from bot.emergency import is_emergency
+from config import DAILY_MESSAGE_LIMIT, GLOBAL_DAILY_LIMIT
 from db.database import (
     save_user, search_articles, save_message,
     get_conversation_history, get_db_stats,
@@ -21,41 +21,22 @@ from ai.summarizer import answer_keyword_query, analyze_image_for_scam, extract_
 log = logging.getLogger("handler")
 
 # 超過限額即不呼叫 AI，避免 API 額度被惡意燒光（上限在 config.py）
-LIMIT_EXCEEDED_REPLY = (
-    f"今日的查詢次數已達上限（{DAILY_MESSAGE_LIMIT} 次），請明天再來詢問。\n\n"
-    "如有緊急詐騙疑慮，請直接撥打 165 反詐騙諮詢專線。"
-)
-GLOBAL_LIMIT_REPLY = (
-    "今日整體查詢量已滿，請明天再來詢問。\n\n"
-    "如有緊急詐騙疑慮，請直接撥打 165 反詐騙諮詢專線。"
-)
+LIMIT_TITLE = "🗓️ 查詢次數已達上限"
+LIMIT_HELP = "\n\n如有緊急詐騙疑慮，請直接撥打 165 反詐騙諮詢專線。"
+LIMIT_EXCEEDED_REPLY = f"您今日的查詢次數已達上限（{DAILY_MESSAGE_LIMIT} 次），請明天再來詢問。{LIMIT_HELP}"
+GLOBAL_LIMIT_REPLY = f"今日整體查詢量已滿，請明天再來詢問。{LIMIT_HELP}"
 # 拿不到 user_id 的群組成員：只記一筆次數供限額計算，不保存對話內容
 ANONYMOUS_PLACEHOLDER = "[未識別成員]"
 
-DELETE_COMMAND = "刪除我的資料"
-PRIVACY_COMMANDS = ("隱私", "隱私說明")
-PRIVACY_NOTICE = (
-    "🔒 隱私說明\n\n"
-    "• 您傳送的文字與圖片會交由 AI 服務（Anthropic Claude）分析\n"
-    f"• 會記錄您的 LINE 使用者代碼；對話文字保存約 {CONVERSATION_RETENTION_DAYS} 天後自動刪除，圖片不保存\n"
-    "• 在群組中，只處理有 @ 我的訊息\n"
-    "• 請勿傳送密碼、驗證碼、身分證字號或完整卡號\n\n"
-    f"私訊傳送「{DELETE_COMMAND}」可立即刪除您的資料，封鎖本帳號也會自動刪除。\n"
-    "傳送「隱私」可再次查看本說明。"
-)
-WELCOME_REPLY = (
-    "您好，我是防詐小幫手 👋\n"
-    "傳送可疑訊息、截圖或詐騙關鍵字，我會幫您分析。\n"
-    "如已受騙或匯款，請立即撥打 165。\n\n"
-) + PRIVACY_NOTICE
+PRIVACY_COMMANDS = ("隱私", cards.PRIVACY_COMMAND)
+EMERGENCY_COMMANDS = (cards.EMERGENCY_COMMAND, cards.PAID_COMMAND)
 DATA_DELETED_REPLY = (
-    "✅ 已刪除您的使用者代碼與所有對話紀錄。\n\n"
+    "已刪除您的使用者代碼與所有對話紀錄。\n\n"
     "為防止濫用，今日的使用次數會以無法辨識身分的代碼保留約 1 天。\n"
-    "若您再次傳訊息，會重新開始記錄。"
+    "若您再次傳訊息，會重新開始記錄。LINE 聊天室裡的訊息需由您自行刪除。"
 )
-DELETE_IN_PRIVATE_REPLY = f"為保護您的隱私，請私訊我並傳送「{DELETE_COMMAND}」。"
+DELETE_IN_PRIVATE_REPLY = f"為保護您的隱私，請私訊我並傳送「{cards.DELETE_COMMAND}」。"
 
-LINE_TEXT_LIMIT = 5000  # LINE 單則文字訊息上限
 SEEN_EVENTS_LIMIT = 1000
 
 class SeenEvents:
@@ -121,55 +102,6 @@ def strip_mentions(message) -> str:
         text = text[:m.index] + text[m.index + m.length:]
     return text.strip()
 
-def distribute_paragraphs(paragraphs: list, max_chars: int = 300, max_buckets: int = 2) -> list:
-    """將段落依序填入每個 bucket（≤max_chars），回傳最多 max_buckets 個字串"""
-    buckets = []
-    current_parts = []
-    current_len = 0
-
-    for p in paragraphs:
-        if len(buckets) >= max_buckets - 1 and current_parts:
-            current_parts.append(p)
-        elif current_len + len(p) + 2 <= max_chars:
-            current_parts.append(p)
-            current_len += len(p) + 2
-        else:
-            if current_parts:
-                buckets.append("\n\n".join(current_parts))
-            current_parts = [p]
-            current_len = len(p) + 2
-
-    if current_parts:
-        buckets.append("\n\n".join(current_parts))
-
-    return buckets
-
-def build_messages(reply_text: str, articles: list, keyword: str = "") -> list:
-    """
-    最多 3 則訊息：
-    - 訊息一、二：AI 回覆段落（每則 ≤300字）
-    - 訊息三：新聞連結（DB 有結果用真實連結；否則附 Google 新聞搜尋）
-    """
-    paragraphs = [p.strip() for p in reply_text.strip().split("\n\n") if p.strip()]
-    ai_messages = distribute_paragraphs(paragraphs, max_chars=300, max_buckets=2)
-    messages = list(ai_messages)
-
-    if articles:
-        link_msg = "📰 相關新聞連結："
-        for a in articles[:3]:
-            item = f"\n\n🔗 {a['title'][:100]}\n{a['url']}"
-            # 放不下就整則略過；網址切一半會打不開
-            if len(link_msg) + len(item) <= LINE_TEXT_LIMIT:
-                link_msg += item
-    else:
-        query = urllib.parse.quote((keyword or "詐騙")[:50])
-        search_url = f"https://news.google.com/search?q={query}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
-        link_msg = f"📰 目前資料庫尚無相關新聞，可至 Google 新聞搜尋最新資訊：\n\n{search_url}"
-
-    messages.append(link_msg)
-
-    return messages
-
 def create_handler(line_bot_api, parser, api_client):
     blob_api = MessagingApiBlob(api_client)
     bp = Blueprint("handler", __name__)
@@ -182,31 +114,29 @@ def create_handler(line_bot_api, parser, api_client):
         log.error("無法取得機器人 ID，群組 @ 判斷改用 LINE 提供的 is_self：%s", e)
         bot_user_id = None
 
-    def safe_reply(event, messages: list):
+    def safe_reply(event, replies: list):
         """優先用 reply（免費）；reply token 逾時失效則改用 push 補送"""
         try:
-            line_bot_api.reply_message(ReplyMessageRequest(
-                reply_token=event.reply_token,
-                messages=messages
-            ))
+            cards.send_with_fallback(lambda messages: line_bot_api.reply_message(
+                ReplyMessageRequest(reply_token=event.reply_token, messages=messages)
+            ), replies)
         except Exception as e:
             log.warning("reply 失敗，改用 push：%s", e)
             target_id = get_chat_id(event.source) or getattr(event.source, "user_id", None)
             if target_id:
-                line_bot_api.push_message(PushMessageRequest(
-                    to=target_id,
-                    messages=messages
-                ))
+                cards.send_with_fallback(lambda messages: line_bot_api.push_message(
+                    PushMessageRequest(to=target_id, messages=messages)
+                ), replies)
 
     def answer_question(user_id, chat_id, user_message) -> list:
-        """搜尋新聞並由 AI 回答，回傳要發送的文字（超過限額則為提示）"""
+        """搜尋新聞並由 AI 回答，回傳要發送的卡片（超過限額則為提示）"""
         if not chat_id:
             save_user(user_id)
 
         # 防濫用：超過每日限額就不呼叫 AI；無 user_id 的成員以群組為單位共用額度
         limit_reply = get_limit_reply(user_id or chat_id)
         if limit_reply:
-            return [limit_reply]
+            return [cards.notice(LIMIT_TITLE, limit_reply, call=True)]
 
         # 先取歷史再記錄本次訊息；記錄要在呼叫 AI 之前，連發時才會立刻計入限額
         if user_id:
@@ -218,20 +148,38 @@ def create_handler(line_bot_api, parser, api_client):
 
         # 先用原句搜尋；落空時讓 AI 萃取關鍵詞再搜一次
         # （例：「請問什麼是投資詐騙」→「投資詐騙」）
-        search_keyword = user_message
+        # 送到 Google 的只能是萃取後的關鍵詞，不能是用戶原句（可能含個資）
+        news_keyword = ""
         articles = search_articles(user_message)
         if not articles:
             extracted = extract_scam_keyword(user_message)
             if extracted and extracted != user_message:
-                search_keyword = extracted
                 articles = search_articles(extracted)
+            news_keyword = extracted
 
         reply_text = answer_keyword_query(user_message, articles, history=history)
 
         if user_id:
             save_message(user_id, "assistant", reply_text, chat_id=chat_id)
 
-        return build_messages(reply_text, articles, keyword=search_keyword)
+        return [cards.answer(reply_text), cards.news(articles, news_keyword)]
+
+    def delete_and_reply(event):
+        delete_user_data(event.source.user_id)
+        safe_reply(event, [cards.notice("✅ 已完成資料刪除", DATA_DELETED_REPLY)])
+
+    def handle_postback(event):
+        """刪除確認卡的按鈕；只在私訊有效"""
+        if get_chat_id(event.source):
+            return
+        data = event.postback.data
+        if data == cards.DELETE_CANCEL:
+            safe_reply(event, [cards.notice("已取消刪除", "您的資料沒有變更。")])
+        elif cards.is_valid_delete(data):
+            delete_and_reply(event)
+        elif data.startswith(cards.DELETE_PREFIX):
+            safe_reply(event, [cards.notice(
+                "確認已逾時", f"這次沒有刪除任何資料。如需刪除，請重新傳送「{cards.DELETE_COMMAND}」。")])
 
     def handle_text(event):
         chat_id = get_chat_id(event.source)
@@ -248,42 +196,51 @@ def create_handler(line_bot_api, parser, api_client):
         else:
             user_message = event.message.text.strip()
 
-        if user_message in PRIVACY_COMMANDS:
-            safe_reply(event, [TextMessage(text=PRIVACY_NOTICE)])
+        # 固定內容的指令：不呼叫 AI、不計次、不記錄
+        if user_message in EMERGENCY_COMMANDS:
+            safe_reply(event, [cards.emergency()])
             return
-        if user_message == DELETE_COMMAND:
+        if user_message == cards.HELP_COMMAND:
+            safe_reply(event, [cards.welcome(in_group=bool(chat_id))])
+            return
+        if user_message in PRIVACY_COMMANDS:
+            safe_reply(event, [cards.privacy(in_group=bool(chat_id))])
+            return
+        if user_message in (cards.DELETE_COMMAND, cards.DELETE_CONFIRM_COMMAND):
             if chat_id:
-                safe_reply(event, [TextMessage(text=DELETE_IN_PRIVATE_REPLY)])
+                safe_reply(event, [cards.notice("🔒 請改用私訊", DELETE_IN_PRIVATE_REPLY)])
+            elif user_message == cards.DELETE_CONFIRM_COMMAND:
+                delete_and_reply(event)
             else:
-                delete_user_data(user_id)
-                safe_reply(event, [TextMessage(text=DATA_DELETED_REPLY)])
+                safe_reply(event, [cards.delete_confirm()])
             return
 
         # 統計指令
         if user_message == "統計":
             stats = get_db_stats()
             reply_text = (
-                f"📊 資料庫統計\n\n"
                 f"📰 新聞文章：{stats['article_count']} 筆\n"
                 f"👤 使用者：{stats['user_count']} 人\n"
                 f"🕐 最新入庫：{stats['latest_crawl']}\n"
                 f"💾 容量：{stats['db_size_mb']} MB / 500 MB"
             )
-            safe_reply(event, [TextMessage(text=reply_text)])
+            safe_reply(event, [cards.notice("📊 資料庫統計", reply_text)])
             return
 
         emergency = is_emergency(user_message)
         try:
-            texts = answer_question(user_id, chat_id, user_message)
+            replies = answer_question(user_id, chat_id, user_message)
         except Exception as e:
             # 已受害的用戶：即使資料庫或 AI 故障，也一定要給緊急步驟
             if not emergency:
                 raise
             log.error("回答失敗，只回覆緊急步驟：%s", e)
-            texts = []
+            replies = []
         if emergency:
-            texts = [EMERGENCY_REPLY, *texts]
-        safe_reply(event, [TextMessage(text=t) for t in texts])
+            replies = [cards.emergency(), *replies]
+        elif not chat_id:
+            replies = cards.with_shortcuts(replies)
+        safe_reply(event, replies)
 
     def handle_image(event):
         # 群組圖片不處理，避免干擾群組聊天
@@ -296,7 +253,7 @@ def create_handler(line_bot_api, parser, api_client):
         # 防濫用：圖片分析同樣計入每日限額
         limit_reply = get_limit_reply(user_id)
         if limit_reply:
-            safe_reply(event, [TextMessage(text=limit_reply)])
+            safe_reply(event, [cards.notice(LIMIT_TITLE, limit_reply, call=True)])
             return
         save_message(user_id, "user", "[圖片]")
 
@@ -313,8 +270,7 @@ def create_handler(line_bot_api, parser, api_client):
 
         save_message(user_id, "assistant", analysis)
 
-        messages = build_messages(analysis, articles, keyword=keyword)
-        safe_reply(event, [TextMessage(text=m) for m in messages])
+        safe_reply(event, cards.with_shortcuts([cards.image_result(analysis), cards.news(articles, keyword)]))
 
     @bp.route("/callback", methods=["POST"])
     def callback():
@@ -333,11 +289,13 @@ def create_handler(line_bot_api, parser, api_client):
                     continue
                 if isinstance(event, FollowEvent):
                     save_user(event.source.user_id)
-                    safe_reply(event, [TextMessage(text=WELCOME_REPLY)])
+                    safe_reply(event, [cards.welcome()])
                 elif isinstance(event, UnfollowEvent):
                     delete_user_data(event.source.user_id)
                 elif isinstance(event, JoinEvent):
-                    safe_reply(event, [TextMessage(text=PRIVACY_NOTICE)])
+                    safe_reply(event, [cards.privacy(in_group=True)])
+                elif isinstance(event, PostbackEvent):
+                    handle_postback(event)
                 elif isinstance(event, MessageEvent) and isinstance(event.message, TextMessageContent):
                     handle_text(event)
                 elif isinstance(event, MessageEvent) and isinstance(event.message, ImageMessageContent):

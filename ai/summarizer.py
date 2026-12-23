@@ -140,6 +140,11 @@ def extract_scam_keyword(text: str) -> str:
     except Exception:
         return ""
 
+def get_image_verdict(text: str) -> str:
+    """從圖片分析文字取出判斷：是 / 否 / 無法判斷；沒有寫清楚時回傳空字串"""
+    match = re.search(r"【判斷】[\s：:*]*(是(?!否)|否|無法判斷)", text)
+    return match[1] if match else ""
+
 def analyze_image_for_scam(image_b64: str, media_type: str = "image/jpeg") -> tuple:
     """分析圖片是否涉及詐騙，回傳 (分析文字, 搜尋關鍵字)"""
     try:
@@ -174,7 +179,7 @@ def analyze_image_for_scam(image_b64: str, media_type: str = "image/jpeg") -> tu
         if keyword.startswith("無") or len(keyword) > 10:
             keyword = "詐騙"
         text = "\n".join(filtered).strip()
-        if not re.search(r"【判斷】[\s：:*]*是(?!否)", text):
+        if get_image_verdict(text) != "是":
             text += f"\n\n{IMAGE_CAUTION}"
         return text, keyword
     except Exception:

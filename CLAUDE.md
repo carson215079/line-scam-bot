@@ -7,7 +7,7 @@
 LINE 防詐騙機器人：每日推播台灣詐騙新聞、AI 問答、圖片詐騙判斷。
 Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supabase)。
 部署 Oracle Cloud Always Free VM（Ubuntu 24.04），Caddy 自動 HTTPS。
-主要模組：`main.py`（入口）/ `config.py`（可調設定）/ `bot/emergency.py`（受害緊急流程）/ `bot/handler.py`（webhook）/ `ai/summarizer.py`（AI）/
+主要模組：`main.py`（入口）/ `config.py`（可調設定）/ `bot/emergency.py`（受害緊急流程）/ `bot/handler.py`（webhook）/ `bot/cards.py`（LINE 卡片版面與文案）/ `ai/summarizer.py`（AI）/
 `db/database.py`（DB）/ `crawler/base.py`（爬蟲）/ `scheduler/daily_job.py`（排程）
 
 ## 目前狀態（2026-12-24）
@@ -20,15 +20,18 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 - HTTPS：Caddy + Let's Encrypt 自動憑證
 - 全專案檢視第一批修正（群組隱私、限額、AI 逾時、測試隔離、補推播）已於 2026-12-23 部署，LINE 私訊與群組實測正常
 - 第二批修正（資料刪除與隱私告知、連結 / 去重 / 重送錯誤、日誌、容量保護、斷線啟動、套件、Haiku 5.5）已於 2026-12-23 部署，LINE 實測正常
-- 第三批修正（受害緊急流程、圖片警語、請求大小上限、DB 強制加密、設定集中）已寫好並通過全部測試，**尚未部署**
+- 第三批修正（受害緊急流程、圖片警語、請求大小上限、DB 強制加密、設定集中）已於 2026-12-24 01:59 部署，服務回應正常
+- 介面改版（卡片式回覆與推播、底部選單、刪除前確認）已寫好並通過測試與 LINE 官方格式驗證，**尚未 commit、尚未部署**
 - GitHub：https://github.com/carson215079/line-scam-bot（公開，master）
 
 ## 待辦／未修
 
-1. 確認 2026-12-24 09:00 推播正常（前兩批都改過排程，尚未在線上實際觸發過），確認後才部署第三批
-2. 部署第三批修正，並於 LINE 實測「我剛匯款了」與傳圖片
-3. LINE 免費額度：台灣免費方案每月 200 則、按人數計，約 7 位好友就超過（待使用者至後台確認）
-4. `deploy/setup.sh` 的防火牆段落仍用 UFW，但 VM 實際用 iptables；待取得 VM 實際設定後對齊
+1. 確認 2026-12-24 09:00 推播正常（三批修正後首次線上推播；12-23 的推播是舊版發出的，不能當作驗證）
+2. 於 LINE 實測第三批：「統計」（確認資料庫加密連線）、「我剛匯款了」、傳圖片
+3. 09:00 推播確認後部署介面改版，接著在 VM 執行 `venv/bin/python scripts/setup_rich_menu.py --apply` 啟用底部選單，並用手機實測（含「撥打 165」按鈕）
+4. LINE 名稱「防詐專家」與程式自稱「防詐小幫手」不一致：待使用者至 LINE 後台修改
+5. LINE 免費額度每月 200 則、按人數計，約 7 位好友就超過（2026-12-24 查詢：本月已用 26 則）
+6. `deploy/setup.sh` 的防火牆段落仍用 UFW，但 VM 實際用 iptables；待取得 VM 實際設定後對齊
 
 ## 規則（使用者明確要求，不可改）
 
@@ -39,6 +42,7 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 - **DELETE 前人工驗證**：曾直接 DELETE 全庫永久誤刪合格文章。破壞性操作前必須列結果清單、人工確認
 - **私訊與群組的對話歷史必須分開**（`chat_id`），群組未 @ 機器人的成員不得記錄
 - **受害緊急步驟用固定文字，不可改由 AI 產生**；AI、DB 故障或超過限額時也必須回覆，判斷寧可多提醒
+- **圖片沒判斷為詐騙時，不可用綠色、勾勾或「安全」字樣**，警語固定放在最上面
 - **中文關鍵字用完整詞彙**，不用單字；排除詞不可無條件套用
 - **安全網修法先想「條件長期不成立會怎樣」**——曾因過濾條件導致推播卡舊文
 
@@ -59,6 +63,8 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 - **限額**：每人 30 則、全體 300 則 / 24 小時；限額、模型、推播時間、新聞來源、保存天數都在 `config.py`
 - **刪除用戶資料**（`delete_user_data`）會保留 24 小時去識別化次數，否則反覆刪除可繞過限額，不可省略
 - **AI 呼叫一律走 `ai/summarizer.py` 的 `_ask()`**；換模型或改提示詞後要用真實 API 實測（曾把用戶問句直接當問題回答，模擬測試抓不到）
+- **改卡片只改 `bot/cards.py`**：每張卡片都要附同內容純文字（LINE 拒收時備援）；會代替用戶發話的按鈕不可放在群組；新增卡片要加進 `tests/test_cards.py` 的 `all_replies()`
+- **底部選單**：原稿 `assets/rich-menu.html`，會影響所有好友，須在程式部署後才套用；`--remove` 可移除
 - **看日誌**：VM 上 `journalctl -u scam-bot -f`；程式用 `logging`，不用 `print`，且不可記錄用戶訊息內容
 - **ADMIN_KEY 在 Authorization header**（非 URL query），SQL 全參數化
 - **關鍵字比對只碰標題**，不碰含 HTML 的 description（圖檔名曾誤觸「165」）

@@ -4,7 +4,8 @@ import threading
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from apscheduler.schedulers.background import BackgroundScheduler
-from linebot.v3.messaging import TextMessage, BroadcastRequest
+from linebot.v3.messaging import BroadcastRequest
+from bot import cards
 from config import (
     BROADCAST_ARTICLE_COUNT, BROADCAST_CANDIDATE_COUNT, BROADCAST_CATCHUP_UNTIL_HOUR,
     BROADCAST_HOUR, CLEANUP_HOUR, CONVERSATION_RETENTION_DAYS, CRAWL_INTERVAL_HOURS,
@@ -83,29 +84,23 @@ def _broadcast(line_bot_api):
         return
 
     # 多撈候選文章，用 AI 挑出主題最不重複的 5 篇
-    candidates = get_articles_for_broadcast(limit=BROADCAST_CANDIDATE_COUNT)
+    candidates = cards.usable(get_articles_for_broadcast(limit=BROADCAST_CANDIDATE_COUNT))
     latest = select_diverse_articles(candidates, limit=BROADCAST_ARTICLE_COUNT)
     if not latest:
         log.info("[broadcast] 無新文章可推播（今日略過）")
         return
 
-    # 每篇文章一則訊息，好讀且預覽卡片各歸各（LINE 單次上限 5 則）
-    total = len(latest)
-    messages = []
-    for i, article in enumerate(latest, 1):
-        text = f"🚨 今日詐騙資訊宣導【{i}/{total}】\n\n"
-        text += f"📌 {article['title']}\n\n"
-        text += f"📋 {article['summary']}\n\n"
-        text += f"🔗 {article['url']}"
-        if i == total:
-            text += "\n\n⚠️ 如有疑問請撥打 165 反詐騙諮詢專線"
-        messages.append(TextMessage(text=text))
+    # 合併成一則可左右滑動的卡片，不洗版
+    today = datetime.now(TIMEZONE)
+    reply = cards.broadcast(latest, f"{today.month}月{today.day}日")
 
     try:
-        line_bot_api.broadcast(BroadcastRequest(messages=messages))
+        cards.send_with_fallback(
+            lambda messages: line_bot_api.broadcast(BroadcastRequest(messages=messages)), [reply]
+        )
         # 推播成功才標記已推，避免發送失敗卻被記為已推導致漏推
         mark_articles_broadcasted([a["id"] for a in latest])
-        log.info(f"[broadcast] 推播完成（{total} 則）")
+        log.info(f"[broadcast] 推播完成（{len(latest)} 篇）")
     except Exception as e:
         log.error(f"[broadcast] 推播失敗: {e}")
 

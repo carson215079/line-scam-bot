@@ -1,7 +1,9 @@
 """排程：遲到不漏推、重啟會補推、本機執行不會動到正式排程。"""
+import json
+import re
 import runpy
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
@@ -96,3 +98,67 @@ def test_articles_are_trimmed_by_live_size(mocker, live_mb, expected):
     trim = mocker.patch.object(daily_job, "trim_oldest_articles", return_value=1)
     daily_job.run_cleanup_job()
     assert trim.called is expected
+
+
+def _broadcast_with(mocker, line):
+    articles = [{"id": i, "title": f"標題{i}", "summary": "摘要", "url": f"https://x/{i}"} for i in range(15)]
+    mocker.patch.object(daily_job, "has_broadcast_within", return_value=False)
+    mocker.patch.object(daily_job, "get_all_user_ids", return_value=["U1"])
+    mocker.patch.object(daily_job, "get_articles_for_broadcast", return_value=articles)
+    mocker.patch("ai.summarizer._ask", return_value="1, 1, 3, 5, 7, 9")
+    mark = mocker.patch.object(daily_job, "mark_articles_broadcasted")
+    daily_job.run_broadcast_job(line)
+    return mark
+
+
+def test_broadcast_sends_selected_articles_then_marks_them(mocker):
+    line = MagicMock()
+    mark = _broadcast_with(mocker, line)
+    [message] = line.broadcast.call_args.args[0].messages
+    bubbles = message.to_dict()["contents"]["contents"]
+    assert [re.search(r"https://x/\d+", json.dumps(b)).group() for b in bubbles] == [f"https://x/{i}" for i in (0, 2, 4, 6, 8)]
+    mark.assert_called_once_with([0, 2, 4, 6, 8])
+
+
+def test_failed_broadcast_is_not_marked_as_sent(mocker):
+    line = MagicMock()
+    line.broadcast.side_effect = Exception("quota exceeded")
+    assert not _broadcast_with(mocker, line).called
+    assert line.broadcast.call_count == 1   # 可能已送達，不可重推
+
+
+def test_broadcast_falls_back_to_text_when_card_is_rejected(mocker):
+    class Rejected(Exception):
+        status = 400
+    line = MagicMock()
+    line.broadcast.side_effect = [Rejected(), None]
+    mark = _broadcast_with(mocker, line)
+    assert "https://x/8" in line.broadcast.call_args.args[0].messages[0].text
+    assert mark.called
+
+
+def test_scheduled_broadcast_actually_fires(mocker):
+    """用真實的 APScheduler 觸發補推工作，確認會呼叫推播"""
+    run = mocker.patch.object(daily_job, "run_broadcast_job")
+    mocker.patch.object(daily_job, "BROADCAST_HOUR", 0)
+    mocker.patch.object(daily_job, "BROADCAST_CATCHUP_UNTIL_HOUR", 24)
+    now = datetime.now(ZoneInfo("Asia/Taipei"))
+    line = MagicMock()
+    # 補推排在 now 的 2 分鐘後；把 now 往前推，讓它立刻到期
+    sched = daily_job.get_scheduler(line, now=now - timedelta(minutes=2))
+    sched.start()
+    deadline = time.monotonic() + 5
+    while not run.called and time.monotonic() < deadline:
+        time.sleep(0.05)
+    sched.shutdown(wait=False)
+    run.assert_called_once_with(line)
+
+
+def test_articles_with_unusable_links_are_never_selected(mocker):
+    mocker.patch.object(daily_job, "has_broadcast_within", return_value=False)
+    mocker.patch.object(daily_job, "get_all_user_ids", return_value=["U1"])
+    mocker.patch.object(daily_job, "get_articles_for_broadcast",
+                        return_value=[{"id": 1, "title": "x", "summary": "x", "url": "https://x/" + "x" * 1000}])
+    line = MagicMock()
+    daily_job.run_broadcast_job(line)
+    assert not line.broadcast.called

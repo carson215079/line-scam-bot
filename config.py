@@ -20,7 +20,7 @@ CLEANUP_HOUR = 4
 BROADCAST_HOUR = 9
 # 09:00 剛好在重啟時，中午前重啟完成就補推；太晚則不打擾用戶，等隔天
 BROADCAST_CATCHUP_UNTIL_HOUR = 12
-BROADCAST_ARTICLE_COUNT = 5        # LINE 單次推播最多 5 則，不可超過
+BROADCAST_ARTICLE_COUNT = 5        # 一則推播裡放幾篇（LINE 卡片上限 12）
 BROADCAST_CANDIDATE_COUNT = 15     # 先取幾篇候選，再由 AI 挑主題不重複的
 
 # --- 資料保存 ---
