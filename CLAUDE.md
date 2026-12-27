@@ -10,7 +10,7 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 主要模組：`main.py`（入口）/ `config.py`（可調設定）/ `bot/emergency.py`（受害緊急流程）/ `bot/handler.py`（webhook）/ `bot/cards.py`（LINE 卡片版面與文案）/ `ai/summarizer.py`（AI）/
 `db/database.py`（DB）/ `crawler/base.py`（爬蟲）/ `scheduler/daily_job.py`（排程）
 
-## 目前狀態（2026-12-24）
+## 目前狀態（2026-12-27）
 
 - **已上線穩定運行**，部署於 Oracle Cloud VM
 - Webhook：https://scam-bot-tw.duckdns.org/callback
@@ -20,18 +20,15 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 - HTTPS：Caddy + Let's Encrypt 自動憑證
 - 全專案檢視第一批修正（群組隱私、限額、AI 逾時、測試隔離、補推播）已於 2026-12-23 部署，LINE 私訊與群組實測正常
 - 第二批修正（資料刪除與隱私告知、連結 / 去重 / 重送錯誤、日誌、容量保護、斷線啟動、套件、Haiku 5.5）已於 2026-12-23 部署，LINE 實測正常
-- 第三批修正（受害緊急流程、圖片警語、請求大小上限、DB 強制加密、設定集中）已於 2026-12-24 01:59 部署，服務回應正常
-- 介面改版（卡片式回覆與推播、底部選單、刪除前確認）已寫好並通過測試與 LINE 官方格式驗證，**尚未 commit、尚未部署**
+- 第三批修正（受害緊急流程、圖片警語、請求大小上限、DB 強制加密、設定集中）已於 2026-12-24 01:59 部署，09:00 推播正常
+- 介面改版（卡片式回覆與推播、底部選單、刪除前確認）已於 2026-12-24 22:37 部署，底部選單已啟用，使用者驗收通過，每日卡片推播正常
 - GitHub：https://github.com/carson215079/line-scam-bot（公開，master）
 
 ## 待辦／未修
 
-1. 確認 2026-12-24 09:00 推播正常（三批修正後首次線上推播；12-23 的推播是舊版發出的，不能當作驗證）
-2. 於 LINE 實測第三批：「統計」（確認資料庫加密連線）、「我剛匯款了」、傳圖片
-3. 09:00 推播確認後部署介面改版，接著在 VM 執行 `venv/bin/python scripts/setup_rich_menu.py --apply` 啟用底部選單，並用手機實測（含「撥打 165」按鈕）
-4. LINE 名稱「防詐專家」與程式自稱「防詐小幫手」不一致：待使用者至 LINE 後台修改
-5. LINE 免費額度每月 200 則、按人數計，約 7 位好友就超過（2026-12-24 查詢：本月已用 26 則）
-6. `deploy/setup.sh` 的防火牆段落仍用 UFW，但 VM 實際用 iptables；待取得 VM 實際設定後對齊
+1. LINE 名稱「防詐專家」與程式自稱「防詐小幫手」不一致：待使用者至 LINE 後台修改
+2. LINE 免費額度每月 200 則、按人數計，約 7 位好友就超過（2026-12-27 查詢：本月已用 34 則，每天推播約 2 則）
+3. `deploy/setup.sh` 的防火牆段落仍用 UFW，但 VM 實際用 iptables；待取得 VM 實際設定後對齊
 
 ## 規則（使用者明確要求，不可改）
 
