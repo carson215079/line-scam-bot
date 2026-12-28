@@ -46,13 +46,17 @@ sudo cp /home/ubuntu/line-scam-bot/deploy/scam-bot.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable scam-bot
 
-# --- UFW ---
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow 22/tcp
-sudo ufw allow 80/tcp
-sudo ufw allow 443/tcp
-sudo ufw --force enable
+# --- Firewall ---
+# Oracle 的 Ubuntu 映像檔內建 iptables 規則：只開放 22，其餘拒絕。這裡只加開 80 / 443。
+# 不要改用 UFW：兩套混用可能讓網站或 SSH 連不上。（Oracle 後台的 Security List 也要開放 80 / 443）
+for port in 80 443; do
+    rule=(INPUT -p tcp -m state --state NEW -m tcp --dport "$port" -j ACCEPT)
+    sudo iptables -C "${rule[@]}" 2>/dev/null || sudo iptables -I "${rule[@]}"
+done
+if ! sudo iptables -C INPUT -j REJECT --reject-with icmp-host-prohibited 2>/dev/null; then
+    echo "WARNING: 找不到 Oracle 預設的「其餘拒絕」規則，防火牆可能沒有擋下其他連線，請手動檢查"
+fi
+sudo netfilter-persistent save   # 存檔，重開機後才會保留
 
 # --- SSH hardening ---
 # sshd 以「先讀到的值」為準，且會先載入 sshd_config.d/；用 00- 開頭才不會被雲端映像檔的預設蓋過

@@ -10,7 +10,7 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 主要模組：`main.py`（入口）/ `config.py`（可調設定）/ `bot/emergency.py`（受害緊急流程）/ `bot/handler.py`（webhook）/ `bot/cards.py`（LINE 卡片版面與文案）/ `ai/summarizer.py`（AI）/
 `db/database.py`（DB）/ `crawler/base.py`（爬蟲）/ `scheduler/daily_job.py`（排程）
 
-## 目前狀態（2026-12-27）
+## 目前狀態（2026-12-28）
 
 - **已上線穩定運行**，部署於 Oracle Cloud VM
 - Webhook：https://scam-bot-tw.duckdns.org/callback
@@ -28,7 +28,6 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 
 1. LINE 名稱「防詐專家」與程式自稱「防詐小幫手」不一致：待使用者至 LINE 後台修改
 2. LINE 免費額度每月 200 則、按人數計，約 7 位好友就超過（2026-12-27 查詢：本月已用 34 則，每天推播約 2 則）
-3. `deploy/setup.sh` 的防火牆段落仍用 UFW，但 VM 實際用 iptables；待取得 VM 實際設定後對齊
 
 ## 規則（使用者明確要求，不可改）
 
@@ -55,6 +54,8 @@ Python 3.12 + Flask + gunicorn + APScheduler + Claude Haiku + PostgreSQL (Supaba
 
 - **VM SSH**：`ssh scam-bot`（別名設定在本機 SSH config；金鑰位置不寫進公開 repo）
 - **systemd 服務**：`scam-bot.service`（gunicorn）、`caddy.service`（HTTPS）
+- **VM 防火牆用 iptables，不可裝 UFW**（混用可能讓網站或 SSH 連不上）；只開 22 / 80 / 443，規則存於 `/etc/iptables/rules.v4`
+- **系統更新**：會自動安裝但不會自動重開機，偶爾要檢查 `/var/run/reboot-required`
 - **DuckDNS**：每 5 分鐘 cron 自動更新 IP，子網域 `scam-bot-tw`
 - **排程開關**：gunicorn 預設啟動、`python main.py` 預設不啟動；`ENABLE_SCHEDULER=true/false` 可強制指定
 - **限額**：每人 30 則、全體 300 則 / 24 小時；限額、模型、推播時間、新聞來源、保存天數都在 `config.py`
